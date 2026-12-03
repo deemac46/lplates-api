@@ -38,11 +38,29 @@ public class ResourceAuthorizationService {
         }
     }
 
-    public Instructor requireOwnInstructor(long instructorId, User user) {
+    public Instructor requireInstructor(long instructorId) {
         Instructor instructor = instructorsService.getInstructorById(instructorId);
-        if (instructor == null) {
+        if (instructor == null || Boolean.TRUE.equals(instructor.getArchived())) {
             throw new ResourceNotFoundException("Instructor not found");
         }
+
+        return instructor;
+    }
+
+    public Instructor requireHistoricalInstructor(long instructorId) {
+        Instructor instructor = instructorsService.getInstructorById(instructorId);
+        if (instructor == null) {
+            throw new ResourceNotFoundException("Referenced canonical API instructor not found");
+        }
+        return instructor;
+    }
+
+    public Instructor findHistoricalInstructorProfile(User user) {
+        return instructorsService.getInstructorByUserId(user.getId());
+    }
+
+    public Instructor requireOwnInstructor(long instructorId, User user) {
+        Instructor instructor = requireInstructor(instructorId);
         if (user.getRole() != Role.ADMIN && !user.getId().equals(instructor.getUserId())) {
             throw new AccessDeniedException("You may only manage your own instructor profile");
         }
@@ -51,7 +69,7 @@ public class ResourceAuthorizationService {
 
     public Instructor requireInstructorProfile(User user) {
         Instructor instructor = instructorsService.getInstructorByUserId(user.getId());
-        if (instructor == null) {
+        if (instructor == null || Boolean.TRUE.equals(instructor.getArchived())) {
             throw new AccessDeniedException("An instructor profile is required");
         }
         return instructor;
@@ -65,7 +83,8 @@ public class ResourceAuthorizationService {
         if (user.getRole() == Role.ADMIN || user.getId().equals(lesson.getStudentId())) {
             return lesson;
         }
-        Instructor instructor = instructorsService.getInstructorById(lesson.getInstructorId());
+        Instructor instructor = lesson.getInstructorId() == null ? null
+                : instructorsService.getInstructorById(lesson.getInstructorId());
         if (instructor == null || !user.getId().equals(instructor.getUserId())) {
             throw new AccessDeniedException("You do not have access to this lesson");
         }
@@ -77,7 +96,8 @@ public class ResourceAuthorizationService {
         if (user.getRole() == Role.ADMIN) {
             return lesson;
         }
-        Instructor instructor = instructorsService.getInstructorById(lesson.getInstructorId());
+        Instructor instructor = lesson.getInstructorId() == null ? null
+                : instructorsService.getInstructorById(lesson.getInstructorId());
         if (instructor == null || !user.getId().equals(instructor.getUserId())) {
             throw new AccessDeniedException("Only the assigned instructor may perform this action");
         }

@@ -1,0 +1,61 @@
+name: lplates-staging
+
+services:
+  api:
+    image: lplates-api:staging
+    build:
+      context: .
+    restart: unless-stopped
+    environment:
+      SPRING_PROFILES_ACTIVE: staging
+      LPLATES_JWT_SECRET: ${LPLATES_JWT_SECRET:?Set a unique staging JWT secret}
+      LPLATES_BOOTSTRAP_ADMIN_PASSWORD: ${LPLATES_BOOTSTRAP_ADMIN_PASSWORD:?Set a unique staging administrator password}
+      LPLATES_CORS_ORIGINS: ${LPLATES_CORS_ORIGINS:-http://localhost:[*],http://127.0.0.1:[*]}
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=70.0
+    volumes:
+      - api_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:exec,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "http://localhost:8080/instructors/public"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      STAGING_HOST: ${STAGING_HOST:?Set the public staging hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  api_data:
+  caddy_data:
+  caddy_config:

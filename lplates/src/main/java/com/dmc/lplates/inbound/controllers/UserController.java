@@ -5,6 +5,7 @@ import java.util.List;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -15,6 +16,7 @@ import com.dmc.lplates.inbound.dtos.LearnerProfile;
 import com.dmc.lplates.inbound.models.Role;
 import com.dmc.lplates.inbound.models.User;
 import com.dmc.lplates.service.UserService;
+import com.dmc.lplates.service.ConflictException;
 
 @RestController
 @RequestMapping("/users")
@@ -66,11 +68,24 @@ public class UserController {
         return ResponseEntity.ok(user);
     }
 
-    /** GET /users/ — all users. ADMIN only. */
-    @GetMapping("/")
+    /** GET /users — all users. ADMIN only. */
+    @GetMapping({"", "/"})
     @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<List<User>> getAllUsers() {
         return ResponseEntity.ok(userService.getAllUsers());
+    }
+
+    /** DELETE /users/{id} — deactivate an account without deleting history. ADMIN only. */
+    @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Void> deleteUser(@PathVariable long id, Authentication authentication) {
+        User currentUser = (User) authentication.getPrincipal();
+        if (currentUser.getId().equals(id)) {
+            throw new ConflictException("You cannot archive your own administrator account");
+        }
+        return userService.archiveUser(id)
+                ? ResponseEntity.noContent().build()
+                : ResponseEntity.notFound().build();
     }
 
     // -------------------------------------------------------------------------

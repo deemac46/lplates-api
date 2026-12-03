@@ -34,3 +34,7 @@ build/
 
 ### Uploaded files (profile pictures, etc.) ###
 /uploads/
+
+### Local-only configuration (secrets) ###
+application-local.properties
+.env.staging

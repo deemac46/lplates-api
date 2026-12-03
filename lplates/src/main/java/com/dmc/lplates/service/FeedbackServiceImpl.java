@@ -23,6 +23,11 @@ public class FeedbackServiceImpl implements FeedbackService {
     }
 
     @Override
+    public Feedback updateFeedback(Feedback expected, Integer rating, String comment) {
+        return feedbackRepository.updateFeedback(expected, rating, comment);
+    }
+
+    @Override
     public Feedback getFeedbackById(long feedbackId) {
         return feedbackRepository.getFeedbackById(feedbackId);
     }

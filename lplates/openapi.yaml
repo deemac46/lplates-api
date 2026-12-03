@@ -24,6 +24,8 @@ tags:
   - name: Pricing
     description: Instructor pricing management
   - name: Feedback
+  - name: Internal payments
+    description: Payment state for the trusted web client (X-Service-Token)
     description: Lesson feedback and ratings
 
 security:
@@ -157,6 +159,23 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Users]
+      summary: Archive a user account (ADMIN only)
+      description: Deactivates authentication and archives linked instructor profiles without deleting pricing or booking/payment/feedback/EDT history. Existing JWTs are rejected. The current administrator cannot archive their own account.
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '204':
+          description: Account deactivated; history retained
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The current administrator cannot archive their own account
 
   /users/{id}/profile:
     get:
@@ -184,10 +203,10 @@ paths:
   /instructors/:
     get:
       tags: [Instructors]
-      summary: Get all instructors
+      summary: Get instructors currently available for bookings
       responses:
         '200':
-          description: List of instructors
+          description: List of instructors where available is true
           content:
             application/json:
               schema:
@@ -214,12 +233,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-
-  /instructors/create:
-    post:
+    patch:
       tags: [Instructors]
-      summary: Create an instructor profile (INSTRUCTOR, ADMIN)
-      description: The `userId` field must match the authenticated user's ID.
+      summary: Update the owner-editable profile fields (owner or ADMIN)
+      description: Omitted or null fields are unchanged. Name, email, approval, rating, availability and archive state are ignored here.
+      parameters:
+        - $ref: '#/components/parameters/InstructorId'
       requestBody:
         required: true
         content:
@@ -228,18 +247,117 @@ paths:
               $ref: '#/components/schemas/Instructor'
       responses:
         '200':
-          description: Instructor created successfully
+          description: Updated profile
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                example: "Instructor created successfully with ID: 4"
+                $ref: '#/components/schemas/Instructor'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
-        '500':
-          description: Failed to create instructor
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Invalid profile value
+    delete:
+      tags: [Instructors]
+      summary: Archive an instructor profile (owner or ADMIN)
+      description: Hides the profile from new bookings while retaining the account, pricing and booking/payment/feedback/EDT history.
+      parameters:
+        - $ref: '#/components/parameters/InstructorId'
+      responses:
+        '204':
+          description: Profile archived; history retained
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /instructors/create:
+    post:
+      tags: [Instructors]
+      summary: Create the caller's instructor profile
+      description: >-
+        One profile per user. Name and email come from the user account and are ignored here.
+        Non-admin callers are always created as pending; a LEARNER who applies becomes an INSTRUCTOR
+        account. Administrators must supply the target account's userId.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Instructor'
+      responses:
+        '201':
+          description: Profile created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Instructor'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: The user already has an instructor profile
+        '422':
+          description: Invalid profile value
+
+  /instructors/public:
+    get:
+      tags: [Instructors]
+      summary: Public directory of approved, bookable instructors
+      security: []
+      parameters:
+        - name: county
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Public fields only; no email, phone, ADI number or user ID
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PublicInstructor'
+
+  /instructors/all:
+    get:
+      tags: [Instructors]
+      summary: Every instructor profile, including pending and archived (ADMIN only)
+      responses:
+        '200':
+          description: All profiles
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Instructor'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /instructors/me:
+    get:
+      tags: [Instructors]
+      summary: The caller's own instructor profile, in any approval state
+      responses:
+        '200':
+          description: The caller's profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Instructor'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /instructors/{instructorId}/lessons:
     get:
@@ -392,25 +510,46 @@ paths:
   /lessons/:
     get:
       tags: [Lessons]
-      summary: Get all lessons
+      summary: Get all lessons (ADMIN)
       responses:
         '200':
-          description: List of lessons
+          description: List of lessons, including an empty array
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/Lesson'
-        '204':
-          description: No lessons found
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /lessons/me:
+    get:
+      tags: [Lessons]
+      summary: Get the authenticated user's canonical learner and owned instructor lessons
+      description: Deduplicates by lessonId, includes archived instructor history. ADMIN sees all lessons. No Django shadow-ID mapping.
+      responses:
+        '200':
+          description: Authorized lessons, including an empty array
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Lesson'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Referenced canonical API identity missing
+        '500':
+          description: Storage failure
 
   /lessons/{lessonId}:
     get:
       tags: [Lessons]
-      summary: Get a single lesson by ID
+      summary: Get a single lesson by ID (participant or ADMIN)
       parameters:
         - $ref: '#/components/parameters/LessonId'
       responses:
@@ -422,41 +561,49 @@ paths:
                 $ref: '#/components/schemas/Lesson'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
   /lessons/create:
     post:
       tags: [Lessons]
-      summary: Book a new lesson (LEARNER, ADMIN)
-      description: "`studentId` should be the authenticated user's `id`."
+      summary: Book a new lesson as self (LEARNER, INSTRUCTOR, ADMIN)
+      description: Instructor accounts may book as learners, with no on-behalf-of booking or additional instructor mutation authority. Authenticated canonical student ID, price/currency, pending/unpaid state, timestamps, cancellation and EDT completion flags are server-derived. All resolved tier/profile rates, including legacy test car hire, must be nonnegative; zero is valid. Clients need not send price/currency/state. Requires an approved, available, nonarchived instructor. Legacy shared student FKs require explicit audited identity cleanup before rollout; no automatic remapping.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Lesson'
+              $ref: '#/components/schemas/CreateLessonRequest'
       responses:
-        '200':
+        '201':
           description: Lesson created successfully
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                example: "Lesson created successfully with ID: 12"
+                $ref: '#/components/schemas/Lesson'
         '400':
           description: Invalid lessonType
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Referenced canonical API identity missing
+        '409':
+          description: Unavailable or unapproved instructor, negative/missing stored rate, or overlapping reservation
+        '422':
+          description: Invalid fields or nonfuture schedule
         '500':
           description: Failed to create lesson
 
   /lessons/update/{lessonId}:
     put:
       tags: [Lessons]
-      summary: Full update of a lesson
+      summary: Update notes only (assigned instructor or ADMIN)
+      description: Only pending/confirmed lessons. Other fields may only be echoed unchanged. Dedicated actions are required for scheduling and lifecycle; identity, payment, price and EDT changes are prohibited.
       parameters:
         - $ref: '#/components/parameters/LessonId'
       requestBody:
@@ -464,7 +611,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Lesson'
+              $ref: '#/components/schemas/UpdateLessonNotesRequest'
       responses:
         '200':
           description: Updated lesson
@@ -476,13 +623,20 @@ paths:
           description: Invalid lessonType
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Unsafe field mutation, terminal lesson or stale snapshot
         '500':
           description: Update failed
 
   /lessons/confirm/{lessonId}:
     post:
       tags: [Lessons]
-      summary: Set a lesson's status to confirmed
+      summary: Confirm a pending lesson (assigned instructor or ADMIN)
+      description: Atomically requires pending. Changes unpaid payment to awaiting; preserves all other payment states.
       parameters:
         - $ref: '#/components/parameters/LessonId'
       responses:
@@ -494,6 +648,12 @@ paths:
                 $ref: '#/components/schemas/Lesson'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Lesson is no longer pending or overlaps another reservation
         '500':
           description: Confirmation failed
 
@@ -501,7 +661,7 @@ paths:
     post:
       tags: [Lessons]
       summary: Complete a lesson and optionally log EDT progress
-      description: Marks the lesson completed. If `edtModuleNumber` is provided, the learner's EDT progress is created or updated with server-derived instructor provenance.
+      description: Assigned instructor or ADMIN. Atomically requires confirmed, including on repeated completion. Lesson and optional EDT provenance commit or roll back together. Previously completed module provenance cannot be reassigned.
       parameters:
         - $ref: '#/components/parameters/LessonId'
       requestBody:
@@ -524,68 +684,167 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: Invalid lesson status transition or EDT mismatch
+          description: Nonconfirmed lesson, stale snapshot, EDT mismatch or existing completed module provenance
+        '422':
+          description: EDT module number outside 1 through 12
         '500':
           description: Completion failed
 
   /lessons/pending:
     get:
       tags: [Lessons]
-      summary: Get all lessons with status pending
+      summary: Get all lessons with status pending (ADMIN)
       responses:
         '200':
-          description: List of pending lessons
+          description: List of pending lessons, including an empty array
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/Lesson'
-        '204':
-          description: No pending lessons found
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /lessons/instructor/{instructorId}:
     get:
       tags: [Lessons]
-      summary: Get all lessons for an instructor
+      summary: Get all lessons for the owning canonical API instructor or ADMIN
       parameters:
         - $ref: '#/components/parameters/InstructorId'
       responses:
         '200':
-          description: List of lessons
+          description: List of lessons including archived history and an empty array
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/Lesson'
-        '204':
-          description: No lessons found
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /lessons/student/{studentId}:
     get:
       tags: [Lessons]
-      summary: Get all lessons for a student
-      description: Use the authenticated user's `id` as `studentId`.
+      summary: Get all lessons for the learner owner or ADMIN
+      description: Use the authenticated canonical API user's id as studentId, never a Django shadow ID.
       parameters:
         - $ref: '#/components/parameters/StudentId'
       responses:
         '200':
-          description: List of lessons
+          description: List of lessons, including an empty array
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/Lesson'
-        '204':
-          description: No lessons found
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /lessons/{lessonId}/reschedule:
+    post:
+      tags: [Lessons]
+      summary: Reschedule a pending or confirmed lesson (learner owner or ADMIN)
+      description: Requires a future nonoverlapping ISO date/time. Preserves participants, duration/type, price, payment and EDT state. Optional nonblank reason appends "Reschedule reason:" to notes.
+      parameters:
+        - $ref: '#/components/parameters/LessonId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RescheduleLessonRequest'
+      responses:
+        '200':
+          description: Updated lesson
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Lesson'
+        '400':
+          description: Malformed JSON or ISO date/time
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Terminal lesson, overlapping reservation or stale snapshot
+        '422':
+          description: Missing or nonfuture schedule
+        '500':
+          description: Storage failure
+
+  /lessons/{lessonId}/cancel:
+    post:
+      tags: [Lessons]
+      summary: Cancel a pending or confirmed lesson (participant or ADMIN)
+      description: Paid lessons reject until refund initiated. refund_pending/refunded may cancel. Payment and Stripe fields are preserved.
+      parameters:
+        - $ref: '#/components/parameters/LessonId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LessonReasonRequest'
+      responses:
+        '200':
+          description: Updated lesson with cancelled status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Lesson'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Terminal lesson, paid without refund initiation or stale snapshot
+        '500':
+          description: Storage failure
+
+  /lessons/{lessonId}/decline:
+    post:
+      tags: [Lessons]
+      summary: Decline a pending lesson (assigned instructor or ADMIN)
+      description: Uses cancelled state for existing web UX. Paid lessons require refund initiation; payment and Stripe fields are preserved.
+      parameters:
+        - $ref: '#/components/parameters/LessonId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LessonReasonRequest'
+      responses:
+        '200':
+          description: Updated lesson with cancelled status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Lesson'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Nonpending lesson, paid without refund initiation or stale snapshot
+        '500':
+          description: Storage failure
 
   /edt/:
     get:
@@ -795,30 +1054,30 @@ paths:
   /pricing/instructor/{instructorId}:
     get:
       tags: [Pricing]
-      summary: Get all pricing entries for an instructor
+      summary: Read an instructor's rates (any authenticated role)
       parameters:
         - $ref: '#/components/parameters/InstructorId'
       responses:
         '200':
-          description: List of pricing entries
+          description: List of pricing entries, including an empty array when no rates exist
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/InstructorPricing'
-        '204':
-          description: No pricing entries found
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /feedback/create:
     post:
       tags: [Feedback]
       summary: Create feedback for a lesson
-      description: One feedback per lesson (unique constraint). `rating` is 1-5.
+      description: One feedback per completed lesson. Rating is 1-5; author and creation timestamp are server-derived.
       requestBody:
         required: true
         content:
@@ -834,11 +1093,55 @@ paths:
                 $ref: '#/components/schemas/Feedback'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Lesson is not completed or a review already exists
+        '422':
+          description: Invalid rating or author
+        '500':
+          description: Storage failure
 
   /feedback/{feedbackId}:
+    put:
+      tags: [Feedback]
+      summary: Edit a submitted review (learner author or ADMIN)
+      description: Rating/comment only. Associated lesson must be completed. Feedback/lesson/author IDs and createdAt are immutable. Does not run duplicate-create validation. Writes and readback commit or roll back together.
+      parameters:
+        - name: feedbackId
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateFeedbackRequest'
+      responses:
+        '200':
+          description: Updated feedback
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Feedback'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Lesson is not completed or feedback identity changed
+        '422':
+          description: Rating is missing or outside 1 through 5
+        '500':
+          description: Storage failure
     get:
       tags: [Feedback]
-      summary: Get feedback by ID
+      summary: Get feedback by ID (author or ADMIN)
       parameters:
         - name: feedbackId
           in: path
@@ -857,11 +1160,16 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          description: Storage failure
 
   /feedback/lesson/{lessonId}:
     get:
       tags: [Feedback]
       summary: Get feedback for a lesson
+      description: Participant or ADMIN only. An authorized existing lesson without a review returns 404; storage errors return 500, never a misleading no-review response.
       parameters:
         - $ref: '#/components/parameters/LessonId'
       responses:
@@ -875,6 +1183,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '500':
+          description: Storage failure
 
   /feedback/instructor/{instructorId}:
     get:
@@ -896,8 +1206,138 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /internal/payments/lessons/{lessonId}:
+    get:
+      tags: [Internal payments]
+      summary: Payment state of a lesson
+      security: [{serviceToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/LessonId'
+      responses:
+        '200':
+          description: Payment record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LessonPayment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Internal payments]
+      summary: Update the supplied payment fields of a lesson
+      security: [{serviceToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/LessonId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LessonPayment'
+      responses:
+        '200':
+          description: Updated payment record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LessonPayment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Unknown payment status or negative amount
+
+  /internal/payments/instructors/{instructorId}:
+    get:
+      tags: [Internal payments]
+      summary: An instructor's Stripe Connect state
+      security: [{serviceToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/InstructorId'
+      responses:
+        '200':
+          description: Payout account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayoutAccount'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Internal payments]
+      summary: Update the supplied fields of an instructor's Stripe Connect state
+      security: [{serviceToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/InstructorId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayoutAccount'
+      responses:
+        '200':
+          description: Updated payout account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayoutAccount'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /internal/payments/stripe-accounts/{stripeAccountId}:
+    patch:
+      tags: [Internal payments]
+      summary: Apply a Stripe account.updated event to the instructor holding that account
+      security: [{serviceToken: []}]
+      parameters:
+        - name: stripeAccountId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayoutAccount'
+      responses:
+        '200':
+          description: Number of instructors updated (0 or 1)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated: {type: integer}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
 components:
   securitySchemes:
+    serviceToken:
+      type: apiKey
+      in: header
+      name: X-Service-Token
+      description: Shared secret of the trusted web client; accepted only on /internal/**
     bearerAuth:
       type: http
       scheme: bearer
@@ -965,6 +1405,10 @@ components:
     LessonType:
       type: string
       enum: [lesson, edt, test_car_hire]
+
+    PaymentStatus:
+      type: string
+      enum: [unpaid, awaiting, paid, refund_pending, refunded]
 
     ApprovalStatus:
       type: string
@@ -1048,6 +1492,63 @@ components:
           type: string
           format: date-time
 
+    PublicInstructor:
+      type: object
+      description: The instructor fields anyone may see
+      properties:
+        instructorId: {type: integer, format: int64}
+        firstName: {type: string}
+        lastName: {type: string}
+        transmission: {type: string, nullable: true}
+        yearsExperience: {type: integer, nullable: true}
+        rating: {type: number, nullable: true}
+        reviewsCount: {type: integer}
+        carMake: {type: string, nullable: true}
+        carModel: {type: string, nullable: true}
+        locations: {type: array, items: {type: string}}
+        county: {type: string}
+        areasCovered: {type: string}
+        latitude: {type: number, nullable: true}
+        longitude: {type: number, nullable: true}
+        profilePicture: {type: string, nullable: true}
+        description: {type: string, nullable: true}
+        offersTestCarHire: {type: boolean}
+        hasAdaptedVehicle: {type: boolean}
+
+    LessonPayment:
+      type: object
+      description: Payment state of a lesson (service token only). In a PATCH only the payment fields are read.
+      properties:
+        lessonId: {type: integer, format: int64, readOnly: true}
+        studentId: {type: integer, format: int64, readOnly: true}
+        instructorId: {type: integer, format: int64, readOnly: true}
+        status: {type: string, readOnly: true}
+        scheduledDate: {type: string, format: date, readOnly: true}
+        scheduledTime: {type: string, readOnly: true}
+        durationMinutes: {type: integer, readOnly: true}
+        price: {type: number, readOnly: true}
+        currency: {type: string, readOnly: true}
+        paymentStatus:
+          $ref: '#/components/schemas/PaymentStatus'
+        stripeCheckoutSessionId: {type: string}
+        stripePaymentIntentId: {type: string}
+        stripeChargeId: {type: string}
+        stripeRefundId: {type: string}
+        platformFeeAmount: {type: number}
+        instructorPayoutAmount: {type: number}
+
+    PayoutAccount:
+      type: object
+      description: An instructor's Stripe Connect state (service token only)
+      properties:
+        instructorId: {type: integer, format: int64, readOnly: true}
+        userId: {type: integer, format: int64, readOnly: true}
+        email: {type: string, readOnly: true}
+        stripeAccountId: {type: string}
+        detailsSubmitted: {type: boolean}
+        chargesEnabled: {type: boolean}
+        payoutsEnabled: {type: boolean}
+
     Instructor:
       type: object
       properties:
@@ -1059,11 +1560,17 @@ components:
           format: int64
         firstName:
           type: string
+          readOnly: true
+          description: From the owning user account
         lastName:
           type: string
+          readOnly: true
+          description: From the owning user account
         email:
           type: string
           format: email
+          readOnly: true
+          description: From the owning user account
         approvalStatus:
           $ref: '#/components/schemas/ApprovalStatus'
         gender:
@@ -1102,6 +1609,11 @@ components:
           type: boolean
           default: true
           description: Whether the instructor is currently accepting bookings
+        archived:
+          type: boolean
+          default: false
+          readOnly: true
+          description: Archived profiles are hidden from new bookings; their history is retained
         offersTestCarHire:
           type: boolean
         testCarHirePrice:
@@ -1171,8 +1683,77 @@ components:
         available:
           type: boolean
 
+    CreateLessonRequest:
+      type: object
+      required: [instructorId, scheduledDate, scheduledTime, durationMinutes, lessonType]
+      properties:
+        instructorId:
+          type: integer
+          format: int64
+          description: Canonical API instructor ID
+        scheduledDate:
+          type: string
+          format: date
+        scheduledTime:
+          type: string
+          example: "09:00:00"
+        durationMinutes:
+          type: integer
+          enum: [30, 45, 60, 90, 120]
+        lessonType:
+          $ref: '#/components/schemas/LessonType'
+        edtModule:
+          type: string
+        notes:
+          type: string
+
+    UpdateLessonNotesRequest:
+      type: object
+      properties:
+        notes:
+          type: string
+
+    RescheduleLessonRequest:
+      type: object
+      required: [scheduledDate, scheduledTime]
+      properties:
+        scheduledDate:
+          type: string
+          format: date
+        scheduledTime:
+          type: string
+          example: "09:00:00"
+        reason:
+          type: string
+          nullable: true
+
+    LessonReasonRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          nullable: true
+
+    BookingStudentContact:
+      type: object
+      readOnly: true
+      required: [id, firstName, lastName, email]
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Canonical accounts_user ID, never a Django shadow ID
+        firstName:
+          type: string
+        lastName:
+          type: string
+        email:
+          type: string
+
     Lesson:
       type: object
+      description: Authorized participant/admin booking response. Contacts derive from canonical API identities and retain archived history. Missing referenced identities fail explicitly, never remapped to Django shadows. Legacy shared student FKs require audited cleanup before rollout; this phase does not rewrite IDs or delete mirrors. Django retains only a guarded Stripe/payment-fields compatibility bridge.
+      required: [student, instructorName, instructorEmail, instructorPhone]
       properties:
         lessonId:
           type: integer
@@ -1183,6 +1764,18 @@ components:
         studentId:
           type: integer
           format: int64
+          description: Canonical API learner user ID
+        student:
+          $ref: '#/components/schemas/BookingStudentContact'
+        instructorName:
+          type: string
+          readOnly: true
+        instructorEmail:
+          type: string
+          readOnly: true
+        instructorPhone:
+          type: string
+          readOnly: true
         scheduledDate:
           type: string
           format: date
@@ -1197,8 +1790,7 @@ components:
           type: string
           example: pending
         paymentStatus:
-          type: string
-          example: unpaid
+          $ref: '#/components/schemas/PaymentStatus'
         price:
           type: number
           format: double
@@ -1300,12 +1892,29 @@ components:
           format: double
           example: 60.00
 
+    UpdateFeedbackRequest:
+      type: object
+      required: [rating]
+      properties:
+        rating:
+          type: integer
+          minimum: 1
+          maximum: 5
+        comment:
+          type: string
+          nullable: true
+
     Feedback:
       type: object
       properties:
+        feedbackId:
+          type: integer
+          format: int64
+          readOnly: true
         id:
           type: integer
           format: int64
+          description: Existing compatibility alias of feedbackId
         lessonId:
           type: integer
           format: int64

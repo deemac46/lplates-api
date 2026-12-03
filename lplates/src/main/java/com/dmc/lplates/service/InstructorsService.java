@@ -25,4 +25,9 @@ public interface InstructorsService {
     Instructor updateAvailability(Long instructorId, boolean available);
 
     Instructor updateProfilePicture(Long instructorId, String profilePicture);
+
+    /** Applies the non-null owner-editable fields; returns null if the profile does not exist. */
+    Instructor updateProfile(Long instructorId, Instructor changes);
+
+    boolean archiveInstructor(long instructorId);
 }

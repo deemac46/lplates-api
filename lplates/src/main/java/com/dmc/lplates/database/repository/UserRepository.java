@@ -21,4 +21,6 @@ public interface UserRepository {
     List<User> getAllUsers();
     boolean existsByUsername(String username);
     boolean existsByEmail(String email);
+
+    void updateRole(long id, com.dmc.lplates.inbound.models.Role role);
 }

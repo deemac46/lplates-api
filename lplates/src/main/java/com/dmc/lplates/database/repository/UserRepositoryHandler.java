@@ -1,5 +1,6 @@
 package com.dmc.lplates.database.repository;
 
+import com.dmc.lplates.database.migration.SchemaMigrator;
 import com.dmc.lplates.inbound.models.Role;
 import com.dmc.lplates.inbound.models.User;
 import jakarta.annotation.PostConstruct;
@@ -23,6 +24,9 @@ public class UserRepositoryHandler implements UserRepository {
 
     private final PasswordEncoder passwordEncoder;
 
+    @Value("${app.bootstrap-admin.password:admin123}")
+    private String bootstrapAdminPassword = "admin123";
+
     public UserRepositoryHandler(PasswordEncoder passwordEncoder,
                                  @Value("${app.database.url}") String dbUrl) {
         this.passwordEncoder = passwordEncoder;
@@ -31,26 +35,7 @@ public class UserRepositoryHandler implements UserRepository {
 
     @PostConstruct
     public void migrateSchema() {
-        String ddl = """
-            CREATE TABLE IF NOT EXISTS "accounts_user" (
-                "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-                "username" VARCHAR(150) NOT NULL UNIQUE,
-                "first_name" VARCHAR(150) NOT NULL DEFAULT '',
-                "last_name" VARCHAR(150) NOT NULL DEFAULT '',
-                "email" VARCHAR(254) NOT NULL UNIQUE,
-                "password" VARCHAR(255) NOT NULL,
-                "role" VARCHAR(20) NOT NULL DEFAULT 'LEARNER',
-                "active" INTEGER NOT NULL DEFAULT 1,
-                "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )
-            """;
-
-        try (Connection conn = connect();
-             PreparedStatement stmt = conn.prepareStatement(ddl)) {
-            stmt.executeUpdate();
-        } catch (SQLException e) {
-            System.err.println("DDL error (accounts_user): " + e.getMessage());
-        }
+        SchemaMigrator.migrate(dbUrl);
 
         // Create default admin if no users exist
         if (getAllUsers().isEmpty()) {
@@ -59,11 +44,11 @@ public class UserRepositoryHandler implements UserRepository {
             admin.setFirstName("Admin");
             admin.setLastName("User");
             admin.setEmail("admin@lplates.ie");
-            admin.setPassword(passwordEncoder.encode("admin123"));
+            admin.setPassword(passwordEncoder.encode(bootstrapAdminPassword));
             admin.setRole(Role.ADMIN);
             admin.setActive(true);
             insertUser(admin);
-            System.out.println("UserRepositoryHandler: created default admin (username=admin, password=admin123)");
+            System.out.println("UserRepositoryHandler: created bootstrap administrator");
         }
     }
 
@@ -170,7 +155,7 @@ public class UserRepositoryHandler implements UserRepository {
             ResultSet rs = stmt.executeQuery();
             if (rs.next()) return mapResultSetToUser(rs);
         } catch (SQLException e) {
-            System.err.println("Error finding user by id: " + e.getMessage());
+            throw new IllegalStateException("Canonical API user lookup failed", e);
         }
         return null;
     }
@@ -187,6 +172,19 @@ public class UserRepositoryHandler implements UserRepository {
             System.err.println("Error getting all users: " + e.getMessage());
         }
         return users;
+    }
+
+    @Override
+    public void updateRole(long id, Role role) {
+        try (Connection conn = connect();
+             PreparedStatement stmt = conn.prepareStatement(
+                     "UPDATE \"" + USERS_TABLE + "\" SET role = ? WHERE id = ?")) {
+            stmt.setString(1, role.name());
+            stmt.setLong(2, id);
+            stmt.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("User role update failed", e);
+        }
     }
 
     @Override

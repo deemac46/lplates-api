@@ -4,6 +4,8 @@ import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.util.List;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
+
 import lombok.Getter;
 import lombok.Setter;
 
@@ -13,8 +15,12 @@ public class Instructor {
 
     private Long instructorId;
     private Long userId;
+    // Read from the owning user account (accounts_user); never stored on the profile.
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     private String firstName;
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     private String lastName;
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     private String email;
     private String approvalStatus;
     private String gender;
@@ -35,6 +41,7 @@ public class Instructor {
     private Integer reviewsCount;
     private Boolean agreeTerms;
     private Boolean available;
+    private Boolean archived;
     private Boolean offersTestCarHire;
     private BigDecimal testCarHirePrice;
     private Boolean hasAdaptedVehicle;

@@ -18,4 +18,9 @@ public class Feedback {
 
     public Feedback() {
     }
+
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+    public Long getFeedbackId() {
+        return id;
+    }
 }

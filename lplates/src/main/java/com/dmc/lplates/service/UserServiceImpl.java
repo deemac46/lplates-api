@@ -5,6 +5,7 @@ import java.util.List;
 import org.springframework.stereotype.Service;
 
 import com.dmc.lplates.database.repository.UserRepository;
+import com.dmc.lplates.database.repository.AccountArchiveRepository;
 import com.dmc.lplates.inbound.dtos.InstructorProfile;
 import com.dmc.lplates.inbound.dtos.LearnerProfile;
 import com.dmc.lplates.inbound.models.Instructor;
@@ -18,15 +19,18 @@ public class UserServiceImpl implements UserService {
     private final BookingService bookingService;
     private final EdtProgressService edtProgressService;
     private final InstructorsService instructorsService;
+    private final AccountArchiveRepository archiveRepository;
 
     public UserServiceImpl(UserRepository userRepository,
                            BookingService bookingService,
                            EdtProgressService edtProgressService,
-                           InstructorsService instructorsService) {
+                           InstructorsService instructorsService,
+                           AccountArchiveRepository archiveRepository) {
         this.userRepository = userRepository;
         this.bookingService = bookingService;
         this.edtProgressService = edtProgressService;
         this.instructorsService = instructorsService;
+        this.archiveRepository = archiveRepository;
     }
 
     @Override
@@ -61,6 +65,11 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    public boolean archiveUser(long id) {
+        return archiveRepository.archiveUser(id);
+    }
+
+    @Override
     public boolean existsByUsername(String username) {
         return userRepository.existsByUsername(username);
     }
@@ -76,7 +85,7 @@ public class UserServiceImpl implements UserService {
         if (user == null || user.getRole() != Role.LEARNER) return null;
         return new LearnerProfile(
                 user,
-                bookingService.getLessonsByStudentId(userId),
+                bookingService.withContacts(bookingService.getLessonsByStudentId(userId)),
                 edtProgressService.getEdtProgressByStudentId(userId)
         );
     }

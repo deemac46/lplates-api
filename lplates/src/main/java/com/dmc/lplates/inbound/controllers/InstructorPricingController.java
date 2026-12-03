@@ -61,13 +61,9 @@ public class InstructorPricingController {
     @GetMapping("/instructor/{instructorId}")
     public ResponseEntity<List<InstructorPricing>> getPricingByInstructor(@PathVariable Long instructorId,
                                                                           Authentication authentication) {
-        authorizationService.requireOwnInstructor(instructorId, authorizationService.currentUser(authentication));
+        authorizationService.requireInstructor(instructorId);
         List<InstructorPricing> pricingList = pricingService.getPricingByInstructorId(instructorId);
-        if (pricingList != null && !pricingList.isEmpty()) {
-            return ResponseEntity.ok(pricingList);
-        } else {
-            return ResponseEntity.noContent().build();
-        }
+        return ResponseEntity.ok(pricingList);
     }
 
     @DeleteMapping("/{pricingId}")

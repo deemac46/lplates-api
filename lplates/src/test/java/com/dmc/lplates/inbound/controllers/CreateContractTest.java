@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import static org.mockito.ArgumentMatchers.any;
@@ -56,6 +57,42 @@ class CreateContractTest {
         verify(validationService).validateNewInstructor(42L);
     }
 
+        @Test
+        void administratorCreatesInstructorForRequestedUserId() {
+        InstructorsServiceImpl instructorsService = mock(InstructorsServiceImpl.class);
+        ResourceAuthorizationService authorizationService = mock(ResourceAuthorizationService.class);
+        BusinessValidationService validationService = mock(BusinessValidationService.class);
+        InstructorsController controller = new InstructorsController(
+            instructorsService, authorizationService, validationService);
+        Instructor request = new Instructor();
+        request.setUserId(217L);
+        Instructor created = new Instructor();
+        created.setInstructorId(7L);
+        created.setUserId(217L);
+        when(instructorsService.createInstructor(any(Instructor.class))).thenReturn(created);
+
+        ResponseEntity<Instructor> response = controller.createInstructor(
+            request, authentication(user(1L, Role.ADMIN)));
+
+        assertEquals(HttpStatus.CREATED, response.getStatusCode());
+        assertEquals(217L, request.getUserId());
+        verify(validationService).validateNewInstructor(217L);
+        }
+
+        @Test
+        void administratorMustSpecifyInstructorUserId() {
+        InstructorsController controller = new InstructorsController(
+            mock(InstructorsServiceImpl.class),
+            mock(ResourceAuthorizationService.class),
+            mock(BusinessValidationService.class));
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+            () -> controller.createInstructor(new Instructor(), authentication(user(1L, Role.ADMIN))));
+
+        assertEquals("userId is required when an administrator creates an instructor profile",
+            exception.getMessage());
+        }
+
     @Test
     void createLessonReturnsResourceAndUsesAuthenticatedStudentId() {
         BookingServiceImpl bookingService = mock(BookingServiceImpl.class);
@@ -71,6 +108,7 @@ class CreateContractTest {
         created.setLessonId(11L);
         created.setStudentId(21L);
         when(bookingService.createBooking(any(Booking.class))).thenReturn(created);
+        when(bookingService.withContacts(created)).thenReturn(created);
 
         ResponseEntity<?> response = controller.createLesson(request, authentication);
 
@@ -98,6 +136,7 @@ class CreateContractTest {
         when(authorizationService.currentUser(authentication)).thenReturn(admin);
         when(authorizationService.requireAssignedInstructor(11L, admin)).thenReturn(existing);
         when(bookingService.completeBooking(existing, null, null, 5L)).thenReturn(completed);
+        when(bookingService.withContacts(completed)).thenReturn(completed);
 
         ResponseEntity<CompleteLessonResponse> response = controller.completeLesson(11L, null, authentication);
 
@@ -136,6 +175,7 @@ class CreateContractTest {
         when(authorizationService.requireAssignedInstructor(11L, instructorUser)).thenReturn(existing);
         when(authorizationService.requireInstructorProfile(instructorUser)).thenReturn(instructor);
         when(bookingService.completeBooking(existing, 3, "Covered changing direction.", 5L)).thenReturn(completed);
+        when(bookingService.withContacts(completed)).thenReturn(completed);
         when(edtProgressService.getEdtProgressByStudentAndModule(21L, 3)).thenReturn(progress);
 
         ResponseEntity<CompleteLessonResponse> response = controller.completeLesson(11L, request, authentication);

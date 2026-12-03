@@ -111,17 +111,11 @@ class BookingRepositoryHandlerTest {
     @Test
     void availabilityDefaultsToTrueAndCanBeToggled() {
         String databaseUrl = "jdbc:sqlite:" + tempDir.resolve("availability-test.db");
-        BookingRepositoryHandler repository = new BookingRepositoryHandler(databaseUrl);
+        InstructorRepositoryHandler repository = new InstructorRepositoryHandler(databaseUrl);
         repository.migrateSchema();
 
         Instructor instructor = new Instructor();
         instructor.setUserId(42L);
-        instructor.setFirstName("Ava");
-        instructor.setLastName("Able");
-        instructor.setCounty("Dublin");
-        instructor.setAreasCovered("");
-        instructor.setAdaptedVehicleTypes("");
-        instructor.setDisabilityExperience("");
         Long instructorId = repository.createInstructor(instructor);
         assertNotNull(instructorId);
         assertTrue(repository.getInstructorById(instructorId).getAvailable());

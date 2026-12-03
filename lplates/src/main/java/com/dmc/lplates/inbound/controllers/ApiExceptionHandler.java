@@ -46,6 +46,11 @@ public class ApiExceptionHandler {
         return error(HttpStatus.UNPROCESSABLE_ENTITY, exception.getMessage());
     }
 
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<Map<String, Object>> storage(IllegalStateException exception) {
+        return error(HttpStatus.INTERNAL_SERVER_ERROR, "Storage operation failed");
+    }
+
     private ResponseEntity<Map<String, Object>> error(HttpStatus status, String message) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("timestamp", Instant.now().toString());

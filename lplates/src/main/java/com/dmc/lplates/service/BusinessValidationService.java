@@ -9,7 +9,6 @@ import com.dmc.lplates.inbound.models.LessonType;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import org.springframework.stereotype.Service;
 
@@ -17,13 +16,6 @@ import org.springframework.stereotype.Service;
 public class BusinessValidationService {
 
     private static final Set<Integer> ALLOWED_DURATIONS = Set.of(30, 45, 60, 90, 120);
-    private static final Map<String, Set<String>> ALLOWED_STATUS_TRANSITIONS = Map.of(
-            "pending", Set.of("pending", "confirmed", "declined", "cancelled"),
-            "confirmed", Set.of("confirmed", "completed", "cancelled"),
-            "completed", Set.of("completed"),
-            "declined", Set.of("declined"),
-            "cancelled", Set.of("cancelled")
-    );
 
     private final BookingServiceImpl bookingService;
     private final InstructorsServiceImpl instructorsService;
@@ -43,18 +35,29 @@ public class BusinessValidationService {
     public void prepareNewLesson(Booking lesson) {
         validateLessonFields(lesson, true);
         Instructor instructor = instructorsService.getInstructorById(lesson.getInstructorId());
-        if (instructor == null) {
+        if (instructor == null || Boolean.TRUE.equals(instructor.getArchived())) {
             throw new ResourceNotFoundException("Instructor not found");
         }
         if (!"approved".equalsIgnoreCase(instructor.getApprovalStatus())) {
             throw new ConflictException("Instructor is not approved for bookings");
         }
+        if (Boolean.FALSE.equals(instructor.getAvailable())) {
+            throw new ConflictException("Instructor is unavailable for bookings");
+        }
 
-        lesson.setPrice(resolvePrice(lesson, instructor));
+        BigDecimal price = resolvePrice(lesson, instructor);
+        if (price == null || price.compareTo(BigDecimal.ZERO) < 0) {
+            throw new ConflictException("Instructor booking price must be zero or greater");
+        }
+        lesson.setPrice(price);
         lesson.setCurrency("EUR");
         lesson.setStatus("pending");
         lesson.setPaymentStatus("unpaid");
         lesson.setEdtCompleted(false);
+        lesson.setLessonId(null);
+        lesson.setCancellationReason("");
+        lesson.setCreatedAt(null);
+        lesson.setUpdatedAt(null);
         rejectBookingConflict(lesson, null);
     }
 
@@ -64,13 +67,74 @@ public class BusinessValidationService {
         }
     }
 
+    /**
+     * Checks the supplied profile fields; null means "not supplied". {@code existing} is the stored
+     * profile for an update, or null when the profile is being created.
+     */
+    public void validateInstructorProfile(Instructor profile, Instructor existing) {
+        if (profile.getTransmission() != null && !profile.getTransmission().isBlank()
+                && !Set.of("manual", "automatic", "both").contains(profile.getTransmission())) {
+            throw new IllegalArgumentException("transmission must be one of: manual, automatic, both");
+        }
+        if (profile.getGender() != null && !profile.getGender().isBlank()
+                && !Set.of("male", "female", "other", "prefer_not_say").contains(profile.getGender())) {
+            throw new IllegalArgumentException("gender must be one of: male, female, other, prefer_not_say");
+        }
+        if (profile.getYearsExperience() != null
+                && (profile.getYearsExperience() < 0 || profile.getYearsExperience() > 80)) {
+            throw new IllegalArgumentException("yearsExperience must be between 0 and 80");
+        }
+        if (profile.getLatitude() != null && Math.abs(profile.getLatitude()) > 90) {
+            throw new IllegalArgumentException("latitude must be between -90 and 90");
+        }
+        if (profile.getLongitude() != null && Math.abs(profile.getLongitude()) > 180) {
+            throw new IllegalArgumentException("longitude must be between -180 and 180");
+        }
+        if (profile.getTestCarHirePrice() != null && profile.getTestCarHirePrice().compareTo(BigDecimal.ZERO) < 0) {
+            throw new IllegalArgumentException("testCarHirePrice must be zero or greater");
+        }
+        Boolean offers = profile.getOffersTestCarHire() != null || existing == null
+                ? profile.getOffersTestCarHire() : existing.getOffersTestCarHire();
+        BigDecimal price = profile.getTestCarHirePrice() != null || existing == null
+                ? profile.getTestCarHirePrice() : existing.getTestCarHirePrice();
+        if (Boolean.TRUE.equals(offers) && price == null) {
+            throw new IllegalArgumentException("testCarHirePrice is required when offering test car hire");
+        }
+    }
+
     public void prepareLessonUpdate(Booking existing, Booking proposed) {
-        validateLessonFields(proposed, false);
-        validateStatusTransition(existing.getStatus(), proposed.getStatus());
+        if (!Set.of("pending", "confirmed").contains(existing.getStatus())) {
+            throw new ConflictException("Terminal lessons cannot be updated");
+        }
+        if ((proposed.getStatus() != null && !proposed.getStatus().equals(existing.getStatus()))
+                || (proposed.getStudentId() != null && !proposed.getStudentId().equals(existing.getStudentId()))
+                || (proposed.getInstructorId() != null && !proposed.getInstructorId().equals(existing.getInstructorId()))
+                || (proposed.getScheduledDate() != null && !proposed.getScheduledDate().equals(existing.getScheduledDate()))
+                || (proposed.getScheduledTime() != null && !proposed.getScheduledTime().equals(existing.getScheduledTime()))
+                || (proposed.getDurationMinutes() != 0 && proposed.getDurationMinutes() != existing.getDurationMinutes())
+                || (proposed.getLessonType() != null && !proposed.getLessonType().equals(existing.getLessonType()))
+                || (proposed.getEdtModule() != null && !proposed.getEdtModule().equals(existing.getEdtModule()))
+                || (proposed.getEdtCompleted() != null && !proposed.getEdtCompleted().equals(existing.getEdtCompleted()))
+                || (proposed.getCancellationReason() != null && !proposed.getCancellationReason().equals(existing.getCancellationReason()))
+                || (proposed.getPaymentStatus() != null && !proposed.getPaymentStatus().equals(existing.getPaymentStatus()))
+                || (proposed.getPrice() != null && proposed.getPrice().compareTo(existing.getPrice()) != 0)
+                || (proposed.getCurrency() != null && !proposed.getCurrency().equals(existing.getCurrency()))) {
+            throw new ConflictException("Generic update may only change notes; use dedicated lesson actions");
+        }
+        proposed.setRevision(existing.getRevision());
+        proposed.setScheduledDate(existing.getScheduledDate());
+        proposed.setScheduledTime(existing.getScheduledTime());
+        proposed.setDurationMinutes(existing.getDurationMinutes());
+        proposed.setStatus(existing.getStatus());
+        proposed.setStudentId(existing.getStudentId());
+        proposed.setInstructorId(existing.getInstructorId());
+        proposed.setLessonType(existing.getLessonType());
+        proposed.setEdtModule(existing.getEdtModule());
+        proposed.setEdtCompleted(existing.getEdtCompleted());
+        proposed.setCancellationReason(existing.getCancellationReason());
         proposed.setPrice(existing.getPrice());
         proposed.setCurrency(existing.getCurrency());
         proposed.setPaymentStatus(existing.getPaymentStatus());
-        rejectBookingConflict(proposed, existing.getLessonId());
     }
 
     public void validateConfirmation(Booking lesson) {
@@ -80,7 +144,9 @@ public class BusinessValidationService {
     }
 
     public void validateLessonCompletion(Booking lesson, Integer edtModuleNumber) {
-        validateStatusTransition(lesson.getStatus(), "completed");
+        if (!"confirmed".equalsIgnoreCase(lesson.getStatus())) {
+            throw new ConflictException("Only confirmed lessons can be completed");
+        }
         if (edtModuleNumber == null) {
             return;
         }
@@ -107,6 +173,13 @@ public class BusinessValidationService {
     }
 
     public void validateFeedback(Feedback feedback, Booking lesson) {
+        validateFeedbackEdit(feedback, lesson);
+        if (feedbackService.getFeedbackByLessonId(lesson.getLessonId()) != null) {
+            throw new ConflictException("Feedback already exists for this lesson");
+        }
+    }
+
+    public void validateFeedbackEdit(Feedback feedback, Booking lesson) {
         if (feedback.getRating() == null || feedback.getRating() < 1 || feedback.getRating() > 5) {
             throw new IllegalArgumentException("rating must be between 1 and 5");
         }
@@ -115,9 +188,6 @@ public class BusinessValidationService {
         }
         if (!"completed".equalsIgnoreCase(lesson.getStatus())) {
             throw new ConflictException("Feedback may only be submitted for a completed lesson");
-        }
-        if (feedbackService.getFeedbackByLessonId(lesson.getLessonId()) != null) {
-            throw new ConflictException("Feedback already exists for this lesson");
         }
     }
 
@@ -171,9 +241,9 @@ public class BusinessValidationService {
         }
         return pricingService.getPricingByInstructorId(lesson.getInstructorId()).stream()
                 .filter(pricing -> pricing.getDurationMinutes().equals(lesson.getDurationMinutes()))
-                .map(InstructorPricing::getPrice)
                 .findFirst()
-                .orElseThrow(() -> new ConflictException("No instructor pricing exists for this duration"));
+                .orElseThrow(() -> new ConflictException("No instructor pricing exists for this duration"))
+                .getPrice();
     }
 
     private void rejectBookingConflict(Booking candidate, Long ignoredLessonId) {
@@ -194,13 +264,4 @@ public class BusinessValidationService {
         }
     }
 
-    private void validateStatusTransition(String currentStatus, String nextStatus) {
-        if (currentStatus == null || nextStatus == null) {
-            throw new IllegalArgumentException("status is required");
-        }
-        Set<String> allowed = ALLOWED_STATUS_TRANSITIONS.get(currentStatus.toLowerCase());
-        if (allowed == null || !allowed.contains(nextStatus.toLowerCase())) {
-            throw new ConflictException("Invalid lesson status transition from " + currentStatus + " to " + nextStatus);
-        }
-    }
 }

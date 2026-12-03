@@ -1,0 +1,6 @@
+{$STAGING_HOST} {
+    @private path /internal /internal/* /swagger-ui* /v3/api-docs*
+    respond @private 404
+
+    reverse_proxy api:8080
+}

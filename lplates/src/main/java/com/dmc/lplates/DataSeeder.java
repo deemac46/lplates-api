@@ -19,6 +19,8 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
+import com.dmc.lplates.database.migration.SchemaMigrator;
+import com.dmc.lplates.database.repository.UserRepositoryHandler;
 import com.dmc.lplates.inbound.models.Booking;
 import com.dmc.lplates.inbound.models.EdtProgress;
 import com.dmc.lplates.inbound.models.Feedback;
@@ -42,6 +44,7 @@ public class DataSeeder implements ApplicationRunner {
     private final EdtProgressService edtProgressService;
         private final InstructorPricingService pricingService;
     private final UserService userService;
+    private final UserRepositoryHandler userRepository;
     private final PasswordEncoder passwordEncoder;
     private final String dbUrl;
 
@@ -56,10 +59,14 @@ public class DataSeeder implements ApplicationRunner {
     @Value("${mockdata.enabled:false}")
     private boolean mockDataEnabled;
 
+    @Value("${mockdata.reset:false}")
+    private boolean resetRequested;
+
     public DataSeeder(InstructorsService instructorsService, BookingService bookingService,
                       FeedbackService feedbackService, EdtProgressService edtProgressService,
                       InstructorPricingService pricingService,
-                      UserService userService, PasswordEncoder passwordEncoder,
+                      UserService userService, UserRepositoryHandler userRepository,
+                      PasswordEncoder passwordEncoder,
                       @Value("${app.database.url}") String dbUrl) {
         this.instructorsService = instructorsService;
         this.bookingService = bookingService;
@@ -67,6 +74,7 @@ public class DataSeeder implements ApplicationRunner {
         this.edtProgressService = edtProgressService;
         this.pricingService = pricingService;
         this.userService = userService;
+        this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.dbUrl = dbUrl;
     }
@@ -76,6 +84,13 @@ public class DataSeeder implements ApplicationRunner {
         if (!mockDataEnabled) {
             System.out.println("DataSeeder: mockdata.enabled=false, skipping seed.");
             return;
+        }
+
+        if (resetRequested) {
+            String backup = SchemaMigrator.rebuild(dbUrl);
+            userRepository.migrateSchema();
+            System.out.println("DataSeeder: mockdata.reset=true, API tables rebuilt from the migrations"
+                    + (backup != null ? "; previous data saved to " + backup : "") + ".");
         }
 
         boolean hasInstructorSeedData = instructorsService.getAllInstructors().size() >= 10;
@@ -107,7 +122,8 @@ public class DataSeeder implements ApplicationRunner {
     private void seedMissingInstructorPricing() {
         int createdPricingRows = 0;
         for (Instructor instructor : instructorsService.getAllInstructors()) {
-            if (instructor.getInstructorId() == null || !"approved".equalsIgnoreCase(instructor.getApprovalStatus())) {
+            if (instructor.getInstructorId() == null || Boolean.TRUE.equals(instructor.getArchived())
+                    || !"approved".equalsIgnoreCase(instructor.getApprovalStatus())) {
                 continue;
             }
 
@@ -187,8 +203,9 @@ public class DataSeeder implements ApplicationRunner {
             instructor(125L, "ADI-025", "approved", "male",   "Liam",     "Horgan",      "liam.horgan@lplates.ie",        "0876789012", "manual",    7,  4.6, "Opel",       "Astra",   "Bishopstown,Wilton,Model Farm Road",        "Cork", "Bishopstown, Wilton, Model Farm Road", 51.8815, -8.5295, "West Cork city instructor",                        36, false, null, false, null, null, false)
         );
 
-        instructors.forEach(instructorsService::createInstructor);
+        // Accounts first: a profile takes its name and email from its user account.
         seedInstructorUsers(instructors);
+        instructors.forEach(instructorsService::createInstructor);
         System.out.println("DataSeeder: seeded " + instructors.size() + " instructors.");
     }
 
@@ -273,38 +290,38 @@ public class DataSeeder implements ApplicationRunner {
         LocalTime evening = LocalTime.of(16, 0);
 
         // Instructor 1
-        lesson(1L, 201L, base,             morning,   60,  "confirmed", "paid",   new BigDecimal("60.00"),  "lesson", "", "Lesson 1 with instructor 1");
+        lesson(1L, 201L, base,             morning,   60,  "completed", "paid",   new BigDecimal("60.00"),  "lesson", "", "Lesson 1 with instructor 1");
         lesson(1L, 202L, base.plusDays(2), midday,    60,  "pending",   "unpaid", new BigDecimal("60.00"),  "lesson", "", "Lesson 2 with instructor 1");
 
         // Instructor 2
-        lesson(2L, 203L, base.plusDays(1), midday,    90,  "confirmed", "paid",   new BigDecimal("85.00"),  "lesson", "", "First lesson with instructor 2");
-        lesson(2L, 204L, base.plusDays(3), afternoon, 60,  "confirmed", "paid",   new BigDecimal("60.00"),  "lesson", "", "Follow-up with instructor 2");
+        lesson(2L, 203L, base.plusDays(1), midday,    90,  "completed", "paid",   new BigDecimal("85.00"),  "lesson", "", "First lesson with instructor 2");
+        lesson(2L, 204L, base.plusDays(3), afternoon, 60,  "completed", "paid",   new BigDecimal("60.00"),  "lesson", "", "Follow-up with instructor 2");
 
         // Instructor 3
-        lesson(3L, 205L, base.plusDays(1), morning,   120, "confirmed", "paid",   new BigDecimal("110.00"), "lesson", "", "Extended session with instructor 3");
+        lesson(3L, 205L, base.plusDays(1), morning,   120, "completed", "paid",   new BigDecimal("110.00"), "lesson", "", "Extended session with instructor 3");
         lesson(3L, 201L, base.plusDays(4), evening,   60,  "pending",   "unpaid", new BigDecimal("60.00"),  "lesson", "", "Evening lesson with instructor 3");
-        lesson(3L, 206L, base.plusDays(6), midday,    60,  "confirmed", "paid",   new BigDecimal("60.00"),  "lesson", "", "Weekend lesson with instructor 3");
+        lesson(3L, 206L, base.plusDays(6), midday,    60,  "completed", "paid",   new BigDecimal("60.00"),  "lesson", "", "Weekend lesson with instructor 3");
 
         // Instructor 5
-        lesson(5L, 207L, base.plusDays(2), afternoon, 60,  "confirmed", "paid",   new BigDecimal("60.00"),  "lesson", "", "South Dublin lesson with instructor 5");
+        lesson(5L, 207L, base.plusDays(2), afternoon, 60,  "completed", "paid",   new BigDecimal("60.00"),  "lesson", "", "South Dublin lesson with instructor 5");
         lesson(5L, 208L, base.plusDays(7), morning,   90,  "pending",   "unpaid", new BigDecimal("85.00"),  "lesson", "", "Upcoming lesson with instructor 5");
 
         // Instructor 8
-        lesson(8L, 209L, base.plusDays(3), midday,    60,  "confirmed", "paid",   new BigDecimal("60.00"),  "lesson", "", "Lesson with instructor 8");
+        lesson(8L, 209L, base.plusDays(3), midday,    60,  "completed", "paid",   new BigDecimal("60.00"),  "lesson", "", "Lesson with instructor 8");
         lesson(8L, 210L, base.plusDays(8), afternoon, 60,  "pending",   "unpaid", new BigDecimal("60.00"),  "lesson", "", "Upcoming lesson with instructor 8");
 
         // Instructor 13
-        lesson(13L, 201L, base.plusDays(1), midday,    60, "confirmed", "paid",   new BigDecimal("60.00"),  "lesson", "", "Galway lesson with instructor 13");
-        lesson(13L, 203L, base.plusDays(4), afternoon, 90, "confirmed", "paid",   new BigDecimal("85.00"),  "lesson", "", "Extended Galway session with instructor 13");
+        lesson(13L, 201L, base.plusDays(1), midday,    60, "completed", "paid",   new BigDecimal("60.00"),  "lesson", "", "Galway lesson with instructor 13");
+        lesson(13L, 203L, base.plusDays(4), afternoon, 90, "completed", "paid",   new BigDecimal("85.00"),  "lesson", "", "Extended Galway session with instructor 13");
         lesson(13L, 205L, base.plusDays(9), morning,   60, "pending",   "unpaid", new BigDecimal("60.00"),  "lesson", "", "Upcoming Salthill lesson with instructor 13");
 
         // Instructor 17
-        lesson(17L, 202L, base.plusDays(2), midday,    60, "confirmed", "paid",   new BigDecimal("55.00"),  "lesson", "", "East Galway lesson with instructor 17");
+        lesson(17L, 202L, base.plusDays(2), midday,    60, "completed", "paid",   new BigDecimal("55.00"),  "lesson", "", "East Galway lesson with instructor 17");
         lesson(17L, 207L, base.plusDays(6), afternoon, 60, "pending",   "unpaid", new BigDecimal("55.00"),  "lesson", "", "Upcoming lesson with instructor 17");
 
         // Instructor 20
-        lesson(20L, 204L, base.plusDays(3), midday,    60,  "confirmed",  "paid",      new BigDecimal("60.00"),  "lesson", "", "Cork lesson with instructor 20");
-        lesson(20L, 208L, base.plusDays(5), afternoon, 90,  "confirmed",  "paid",      new BigDecimal("85.00"),  "lesson", "", "Extended Cork session with instructor 20");
+        lesson(20L, 204L, base.plusDays(3), midday,    60,  "completed",  "paid",      new BigDecimal("60.00"),  "lesson", "", "Cork lesson with instructor 20");
+        lesson(20L, 208L, base.plusDays(5), afternoon, 90,  "completed",  "paid",      new BigDecimal("85.00"),  "lesson", "", "Extended Cork session with instructor 20");
         lesson(20L, 209L, base.plusDays(7), morning,   60,  "cancelled",  "refunded",  new BigDecimal("60.00"),  "lesson", "", "Cancelled Cork lesson");
 
         // EDT lessons for student 201 (modules 1-6 completed, 7-12 upcoming)
@@ -330,7 +347,7 @@ public class DataSeeder implements ApplicationRunner {
     }
 
     // -------------------------------------------------------------------------
-    // Feedback — for confirmed/paid lessons (IDs assigned sequentially by DB)
+    // Feedback — for completed, paid lessons (the API only accepts reviews of completed lessons) (IDs assigned sequentially by DB)
     // Lesson IDs match insertion order: 1,3,4,5,7,8,10,12,13,15,17,18
     // authorId = studentId from the corresponding lesson
     // -------------------------------------------------------------------------
@@ -498,4 +515,3 @@ public class DataSeeder implements ApplicationRunner {
         System.out.println("DataSeeder: seeded EDT progress for students 201 and 202.");
     }
 }
-

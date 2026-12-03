@@ -15,6 +15,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -26,6 +27,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import com.dmc.lplates.inbound.dtos.ApprovalStatusDto;
 import com.dmc.lplates.inbound.dtos.AvailabilityDto;
+import com.dmc.lplates.inbound.dtos.PublicInstructor;
 import com.dmc.lplates.inbound.models.Instructor;
 import com.dmc.lplates.inbound.models.Role;
 import com.dmc.lplates.inbound.models.User;
@@ -62,11 +64,21 @@ public class InstructorsController {
     @GetMapping("/{instructorId}")
     public ResponseEntity<Instructor> getInstructorInfo(@PathVariable Long instructorId) {
         Instructor instructor = instructorsService.getInstructorById(instructorId);
-        if (instructor != null) {
+        if (instructor != null && !Boolean.TRUE.equals(instructor.getArchived())) {
             return ResponseEntity.ok(instructor);
         } else {
             return ResponseEntity.notFound().build();
         }
+
+    }
+
+    @DeleteMapping("/{instructorId}")
+    public ResponseEntity<Void> archiveInstructor(@PathVariable long instructorId,
+                                                  Authentication authentication) {
+        authorizationService.requireOwnInstructor(instructorId, authorizationService.currentUser(authentication));
+        return instructorsService.archiveInstructor(instructorId)
+                ? ResponseEntity.noContent().build()
+                : ResponseEntity.notFound().build();
     }
 
     @GetMapping("/")
@@ -79,6 +91,46 @@ public class InstructorsController {
         }
     }
 
+    /** GET /instructors/public: approved, bookable instructors with public fields only. No sign-in needed. */
+    @GetMapping("/public")
+    public List<PublicInstructor> getPublicInstructors(@RequestParam(required = false) String county) {
+        return instructorsService.getAvailableInstructors().stream()
+                .filter(instructor -> "approved".equalsIgnoreCase(instructor.getApprovalStatus()))
+                .filter(instructor -> county == null || county.isBlank()
+                        || county.equalsIgnoreCase(instructor.getCounty()))
+                .map(PublicInstructor::of)
+                .toList();
+    }
+
+    /** GET /instructors/all: every profile, including pending, unavailable and archived. ADMIN only. */
+    @GetMapping("/all")
+    public List<Instructor> getEveryInstructor() {
+        return instructorsService.getAllInstructors();
+    }
+
+    /** GET /instructors/me: the caller's own profile in any approval state; 404 if they have none. */
+    @GetMapping("/me")
+    public ResponseEntity<Instructor> getOwnInstructor(Authentication authentication) {
+        Instructor instructor = instructorsService.getInstructorByUserId(
+                authorizationService.currentUser(authentication).getId());
+        return instructor != null ? ResponseEntity.ok(instructor) : ResponseEntity.notFound().build();
+    }
+
+    /**
+     * PATCH /instructors/{instructorId}: update the owner-editable profile fields.
+     * Omitted or null fields are left unchanged. Owning INSTRUCTOR or ADMIN.
+     */
+    @PatchMapping("/{instructorId}")
+    public ResponseEntity<Instructor> updateInstructor(@PathVariable Long instructorId,
+                                                       @RequestBody Instructor changes,
+                                                       Authentication authentication) {
+        Instructor existing = authorizationService.requireOwnInstructor(
+                instructorId, authorizationService.currentUser(authentication));
+        validationService.validateInstructorProfile(changes, existing);
+        Instructor updated = instructorsService.updateProfile(instructorId, changes);
+        return updated != null ? ResponseEntity.ok(updated) : ResponseEntity.notFound().build();
+    }
+
     /** GET /instructors/pending — instructors awaiting approval. ADMIN only. */
     @GetMapping("/pending")
     public ResponseEntity<List<Instructor>> getPendingInstructors() {
@@ -89,8 +141,24 @@ public class InstructorsController {
     public ResponseEntity<Instructor> createInstructor(@RequestBody Instructor instructor,
                                                         Authentication authentication) {
         User currentUser = (User) authentication.getPrincipal();
-        instructor.setUserId(currentUser.getId());
-        validationService.validateNewInstructor(currentUser.getId());
+        if (currentUser.getRole() == Role.ADMIN) {
+            if (instructor.getUserId() == null) {
+                throw new IllegalArgumentException("userId is required when an administrator creates an instructor profile");
+            }
+        } else {
+            instructor.setUserId(currentUser.getId());
+            // Applicants cannot approve, rate, archive or illustrate themselves through this request.
+            instructor.setApprovalStatus("pending");
+            instructor.setRating(null);
+            instructor.setReviewsCount(0);
+            instructor.setArchived(false);
+            instructor.setProfilePicture(null);
+        }
+        instructor.setInstructorId(null);
+        instructor.setCreatedAt(null);
+        instructor.setUpdatedAt(null);
+        validationService.validateInstructorProfile(instructor, null);
+        validationService.validateNewInstructor(instructor.getUserId());
         Instructor created = instructorsService.createInstructor(instructor);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
@@ -196,4 +264,3 @@ public class InstructorsController {
         }
     }
 }
-

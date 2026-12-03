@@ -18,28 +18,31 @@ import java.util.List;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Repository;
+import org.sqlite.SQLiteErrorCode;
+import org.sqlite.SQLiteException;
 
+import com.dmc.lplates.inbound.dtos.LessonPayment;
 import com.dmc.lplates.inbound.models.Booking;
 import com.dmc.lplates.inbound.models.EdtProgress;
 import com.dmc.lplates.inbound.models.Feedback;
-import com.dmc.lplates.inbound.models.Instructor;
 import com.dmc.lplates.inbound.models.InstructorPricing;
+import com.dmc.lplates.database.migration.SchemaMigrator;
+import com.dmc.lplates.service.ConflictException;
+import com.dmc.lplates.service.ResourceNotFoundException;
 
 import jakarta.annotation.PostConstruct;
 
 @Repository
-public class BookingRepositoryHandler implements BookingRepository, InstructorRepository,
+public class BookingRepositoryHandler implements BookingRepository,
         InstructorPricingRepository, FeedbackRepository, EdtProgressRepository {
 
     private final String dbUrl;
     private static final String LESSONS_TABLE = "bookings_lesson";
-    private static final String INSTRUCTORS_TABLE = "accounts_instructor";
-    private static final String USERS_TABLE = "accounts_customuser";
     private static final String PRICING_TABLE = "bookings_instructorpricing";
     private static final String FEEDBACK_TABLE = "bookings_feedback";
     private static final String EDT_PROGRESS_TABLE = "bookings_edtprogress";
     // Django reads these columns as ISO text; JDBC setDate/setTime would store epoch millis it cannot parse.
-    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm:ss");
+    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ISO_LOCAL_TIME;
 
     public BookingRepositoryHandler(@Value("${app.database.url}") String dbUrl) {
         this.dbUrl = dbUrl;
@@ -47,150 +50,7 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
 
     @PostConstruct
     public void migrateSchema() {
-        String[] ddl = {
-            """
-            CREATE TABLE IF NOT EXISTS "accounts_instructor" (
-                "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-                "first_name" VARCHAR(150) NOT NULL DEFAULT '',
-                "last_name" VARCHAR(150) NOT NULL DEFAULT '',
-                "email" VARCHAR(254) NOT NULL DEFAULT '',
-                "adi_number" VARCHAR(80) NULL,
-                "transmission" VARCHAR(32) NULL,
-                "rating" DECIMAL(3, 2) NULL,
-                "car_make" VARCHAR(100) NULL,
-                "car_model" VARCHAR(100) NULL,
-                "locations" TEXT NULL,
-                "profile_picture" VARCHAR(100) NULL,
-                "description" TEXT NULL,
-                "reviews_count" INTEGER NOT NULL DEFAULT 0,
-                "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                "updated_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                "user_id" INTEGER NOT NULL DEFAULT 0,
-                "agree_terms" INTEGER NOT NULL DEFAULT 0,
-                "approval_status" VARCHAR(20) NOT NULL DEFAULT 'pending',
-                "gender" VARCHAR(20) NOT NULL DEFAULT '',
-                "phone_number" VARCHAR(30) NOT NULL DEFAULT '',
-                "years_experience" INTEGER NULL,
-                "offers_test_car_hire" INTEGER NOT NULL DEFAULT 0,
-                "test_car_hire_price" DECIMAL(6, 2) NULL,
-                "api_instructor_id" INTEGER NULL UNIQUE,
-                "latitude" DECIMAL(9, 6) NULL,
-                "longitude" DECIMAL(9, 6) NULL,
-                "areas_covered" VARCHAR(500) NOT NULL DEFAULT '',
-                "county" VARCHAR(50) NOT NULL DEFAULT 'Dublin',
-                "is_available" INTEGER NOT NULL DEFAULT 1,
-                "has_adapted_vehicle" INTEGER NOT NULL DEFAULT 0,
-                "adapted_vehicle_types" TEXT NOT NULL DEFAULT '',
-                "disability_experience" TEXT NOT NULL DEFAULT '',
-                "disability_training" INTEGER NOT NULL DEFAULT 0
-            )
-            """,
-            """
-            CREATE TABLE IF NOT EXISTS "bookings_lesson" (
-                "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-                "scheduled_date" DATE NOT NULL,
-                "scheduled_time" TIME NOT NULL,
-                "duration_minutes" INTEGER NOT NULL DEFAULT 60,
-                "status" VARCHAR(20) NOT NULL DEFAULT 'pending',
-                "payment_status" VARCHAR(20) NOT NULL DEFAULT 'unpaid',
-                "price" DECIMAL(6, 2) NOT NULL DEFAULT 0.00,
-                "currency" VARCHAR(3) NOT NULL DEFAULT 'EUR',
-                "lesson_type" VARCHAR(20) NOT NULL DEFAULT 'lesson',
-                "notes" TEXT NOT NULL DEFAULT '',
-                "edt_module" VARCHAR(10) NOT NULL DEFAULT '',
-                "edt_completed" INTEGER NOT NULL DEFAULT 0,
-                "cancellation_reason" TEXT NOT NULL DEFAULT '',
-                "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                "updated_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                "instructor_id" INTEGER NULL,
-                "student_id" INTEGER NOT NULL DEFAULT 0
-            )
-            """,
-            """
-            CREATE TABLE IF NOT EXISTS "bookings_instructorpricing" (
-                "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-                "duration_minutes" INTEGER NOT NULL,
-                "price" DECIMAL(6, 2) NOT NULL,
-                "instructor_id" INTEGER NOT NULL,
-                "api_pricing_id" INTEGER NULL UNIQUE,
-                UNIQUE ("instructor_id", "duration_minutes")
-            )
-            """,
-            """
-            CREATE TABLE IF NOT EXISTS "bookings_feedback" (
-                "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-                "rating" INTEGER NOT NULL,
-                "comment" TEXT NOT NULL DEFAULT '',
-                "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                "author_id" INTEGER NOT NULL,
-                "lesson_id" INTEGER NOT NULL UNIQUE
-            )
-            """,
-            """
-            CREATE TABLE IF NOT EXISTS "bookings_edtprogress" (
-                "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-                "student_id" INTEGER NOT NULL,
-                "module_number" INTEGER NOT NULL,
-                "module_name" VARCHAR(100) NOT NULL DEFAULT '',
-                "completed" INTEGER NOT NULL DEFAULT 0,
-                "lesson_id" INTEGER NULL,
-                "completed_at" DATETIME NULL,
-                "note" TEXT NOT NULL DEFAULT '',
-                "logged_by_instructor_id" INTEGER NULL,
-                "logged_at" DATETIME NULL,
-                UNIQUE ("student_id", "module_number")
-            )
-            """,
-            """
-            CREATE TABLE IF NOT EXISTS "accounts_countywaitlist" (
-                "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-                "email" VARCHAR(254) NOT NULL,
-                "county" VARCHAR(50) NOT NULL,
-                "role" VARCHAR(20) NOT NULL DEFAULT 'learner',
-                "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )
-            """
-        };
-
-        try (Connection connection = connect()) {
-            for (String sql : ddl) {
-                try (PreparedStatement stmt = connection.prepareStatement(sql)) {
-                    stmt.executeUpdate();
-                } catch (SQLException e) {
-                    System.err.println("DDL error: " + e.getMessage());
-                }
-            }
-            ensureColumn(connection, EDT_PROGRESS_TABLE, "note", "TEXT NOT NULL DEFAULT ''");
-            ensureColumn(connection, EDT_PROGRESS_TABLE, "logged_by_instructor_id", "INTEGER NULL");
-            ensureColumn(connection, EDT_PROGRESS_TABLE, "logged_at", "DATETIME NULL");
-            ensureColumn(connection, INSTRUCTORS_TABLE, "is_available", "INTEGER NOT NULL DEFAULT 1");
-            normaliseLegacyLessonTimes(connection);
-        } catch (SQLException e) {
-            System.err.println("Schema migration failed: " + e.getMessage());
-        }
-    }
-
-    /** Rewrites epoch-millis scheduled_date/scheduled_time values (from older JDBC writes) as ISO text. */
-    private void normaliseLegacyLessonTimes(Connection connection) throws SQLException {
-        String select = "SELECT id, scheduled_date, scheduled_time FROM \"" + LESSONS_TABLE + "\" " +
-                "WHERE typeof(scheduled_date) = 'integer' OR typeof(scheduled_time) = 'integer'";
-        String update = "UPDATE \"" + LESSONS_TABLE + "\" SET scheduled_date = ?, scheduled_time = ? WHERE id = ?";
-        int fixed = 0;
-        try (PreparedStatement selectStmt = connection.prepareStatement(select);
-             ResultSet rs = selectStmt.executeQuery();
-             PreparedStatement updateStmt = connection.prepareStatement(update)) {
-            while (rs.next()) {
-                LocalDate date = readLocalDate(rs, "scheduled_date");
-                LocalTime time = readLocalTime(rs, "scheduled_time");
-                updateStmt.setString(1, date != null ? date.toString() : null);
-                updateStmt.setString(2, time != null ? time.format(TIME_FORMAT) : null);
-                updateStmt.setLong(3, rs.getLong("id"));
-                fixed += updateStmt.executeUpdate();
-            }
-        }
-        if (fixed > 0) {
-            System.out.println("Normalised scheduled_date/scheduled_time on " + fixed + " lesson row(s).");
-        }
+        SchemaMigrator.migrate(dbUrl);
     }
 
     private static LocalDate readLocalDate(ResultSet rs, String column) throws SQLException {
@@ -219,31 +79,19 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
         }
     }
 
-    private void ensureColumn(Connection connection, String tableName, String columnName, String columnDefinition)
-            throws SQLException {
-        String query = "PRAGMA table_info(\"" + tableName + "\")";
-        try (PreparedStatement statement = connection.prepareStatement(query);
-             ResultSet resultSet = statement.executeQuery()) {
-            while (resultSet.next()) {
-                if (columnName.equalsIgnoreCase(resultSet.getString("name"))) {
-                    return;
-                }
-            }
-        }
-        String alter = "ALTER TABLE \"" + tableName + "\" ADD COLUMN \"" + columnName + "\" " + columnDefinition;
-        try (PreparedStatement statement = connection.prepareStatement(alter)) {
-            statement.executeUpdate();
-        }
-    }
-
     public Connection connect() {
-        Connection connection = null;
         try {
-            connection = DriverManager.getConnection(dbUrl);
+            Connection connection = DriverManager.getConnection(dbUrl);
+            try (var statement = connection.createStatement()) {
+                statement.execute("PRAGMA busy_timeout = 10000");
+            } catch (SQLException error) {
+                connection.close();
+                throw error;
+            }
+            return connection;
         } catch (SQLException e) {
-            System.err.println("Failed to connect to the database: " + e.getMessage());
+            throw new IllegalStateException("Failed to connect to booking storage", e);
         }
-        return connection;
     }
 
     // =========================================================================
@@ -252,14 +100,18 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
 
     @Override
     public void insertRecord(Booking lesson) {
+        if (lesson.getDurationMinutes() <= 0) {
+            lesson.setDurationMinutes(60);
+        }
         String query = "INSERT INTO \"" + LESSONS_TABLE + "\" " +
                 "(scheduled_date, scheduled_time, duration_minutes, status, payment_status, " +
                 "price, currency, lesson_type, notes, edt_module, edt_completed, cancellation_reason, " +
                 "created_at, updated_at, instructor_id, student_id) " +
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(query, PreparedStatement.RETURN_GENERATED_KEYS)) {
+        bookingTransaction(connection -> {
+            rejectOverlap(connection, lesson, null);
+            try (PreparedStatement statement = connection.prepareStatement(query, PreparedStatement.RETURN_GENERATED_KEYS)) {
 
             java.time.LocalDate scheduledDate = lesson.getScheduledDate() != null ? lesson.getScheduledDate() : java.time.LocalDate.now();
             java.time.LocalTime scheduledTime = lesson.getScheduledTime() != null ? lesson.getScheduledTime() : java.time.LocalTime.MIDNIGHT;
@@ -294,10 +146,12 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
                     lesson.setLessonId(generatedKeys.getLong(1));
                 }
             }
-            System.out.println("Lesson inserted successfully with ID: " + lesson.getLessonId());
-        } catch (SQLException e) {
-            System.err.println("Error inserting lesson: " + e.getMessage());
-        }
+            if (lesson.getLessonId() == null) {
+                throw new SQLException("Booking insert did not return an identity");
+            }
+            }
+            return null;
+        });
     }
 
     @Override
@@ -316,8 +170,7 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
                 return null;
             }
         } catch (SQLException e) {
-            System.err.println("Error retrieving lesson: " + e.getMessage());
-            return null;
+            throw new IllegalStateException("Booking lookup failed", e);
         }
     }
 
@@ -334,7 +187,7 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
                 lessons.add(mapResultSetToLesson(resultSet));
             }
         } catch (SQLException e) {
-            System.err.println("Error retrieving lessons: " + e.getMessage());
+            throw new IllegalStateException("Booking list failed", e);
         }
 
         return lessons;
@@ -354,7 +207,7 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
                 lessons.add(mapResultSetToLesson(resultSet));
             }
         } catch (SQLException e) {
-            System.err.println("Error retrieving lessons for instructor: " + e.getMessage());
+            throw new IllegalStateException("Instructor booking list failed", e);
         }
 
         return lessons;
@@ -374,7 +227,7 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
                 lessons.add(mapResultSetToLesson(resultSet));
             }
         } catch (SQLException e) {
-            System.err.println("Error retrieving lessons for student: " + e.getMessage());
+            throw new IllegalStateException("Student booking list failed", e);
         }
 
         return lessons;
@@ -382,113 +235,244 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
 
     @Override
     public Booking confirmBooking(Long lessonId) {
-        String query = "UPDATE \"" + LESSONS_TABLE + "\" SET status = ? WHERE id = ?";
-        Booking lesson = getBookingById(lessonId);
-        if (lesson == null) {
-            System.err.println("Cannot confirm non-existent lesson with ID: " + lessonId);
-            return null;
-        }
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(query)) {
-
-            statement.setString(1, "confirmed");
-            statement.setLong(2, lessonId);
-
-            int rowsUpdated = statement.executeUpdate();
-            if (rowsUpdated > 0) {
-                lesson.setStatus("confirmed");
+        return bookingTransaction(connection -> {
+            Booking current = requireBooking(connection, lessonId);
+            requireStatus(current, "pending");
+            rejectOverlap(connection, current, lessonId);
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "UPDATE bookings_lesson SET status = 'confirmed', "
+                    + "payment_status = CASE WHEN payment_status = 'unpaid' THEN 'awaiting' ELSE payment_status END, "
+                    + "updated_at = ?, booking_revision = booking_revision + 1 WHERE id = ? AND status = 'pending'")) {
+                statement.setTimestamp(1, new Timestamp(System.currentTimeMillis()));
+                statement.setLong(2, lessonId);
+                requireChanged(statement);
             }
-        } catch (SQLException e) {
-            System.err.println("Error confirming lesson: " + e.getMessage());
-        }
-        return lesson;
+            return requireBooking(connection, lessonId);
+        });
     }
 
     @Override
     public Booking completeBooking(Booking lesson, Integer edtModuleNumber, String edtNote, Long loggedByInstructorId) {
-        String query = "UPDATE \"" + LESSONS_TABLE + "\" SET status = ?, edt_module = ?, " +
-                "edt_completed = ?, updated_at = ? WHERE id = ?";
-        Timestamp loggedAt = new Timestamp(System.currentTimeMillis());
-        String edtModule = edtModuleNumber != null ? String.format("edt_%02d", edtModuleNumber) : lesson.getEdtModule();
-        boolean edtCompleted = edtModuleNumber != null || Boolean.TRUE.equals(lesson.getEdtCompleted());
-
-        try (Connection connection = connect()) {
-            connection.setAutoCommit(false);
+        return bookingTransaction(connection -> {
+            Booking current = requireBooking(connection, lesson.getLessonId());
+            requireSnapshot(current, lesson);
+            requireStatus(current, "confirmed");
+            if (edtModuleNumber != null && (edtModuleNumber < 1 || edtModuleNumber > 12
+                    || !"edt".equals(current.getLessonType())
+                    || (current.getEdtModule() != null && !current.getEdtModule().isBlank()
+                        && !String.format("edt_%02d", edtModuleNumber).equals(current.getEdtModule())))) {
+                throw new ConflictException("Invalid EDT module for lesson");
+            }
+            Timestamp loggedAt = new Timestamp(System.currentTimeMillis());
+            String edtModule = edtModuleNumber != null ? String.format("edt_%02d", edtModuleNumber) : current.getEdtModule();
+            String query = "UPDATE bookings_lesson SET status = 'completed', edt_module = ?, "
+                    + "edt_completed = ?, updated_at = ?, booking_revision = booking_revision + 1 "
+                    + "WHERE id = ? AND status = 'confirmed'";
             try (PreparedStatement statement = connection.prepareStatement(query)) {
-                statement.setString(1, "completed");
-                statement.setString(2, edtModule != null ? edtModule : "");
-                statement.setInt(3, edtCompleted ? 1 : 0);
-                statement.setTimestamp(4, loggedAt);
-                statement.setLong(5, lesson.getLessonId());
-                int rowsUpdated = statement.executeUpdate();
-                if (rowsUpdated == 0) {
-                    connection.rollback();
-                    return null;
-                }
+                statement.setString(1, edtModule != null ? edtModule : "");
+                statement.setInt(2, edtModuleNumber != null || Boolean.TRUE.equals(current.getEdtCompleted()) ? 1 : 0);
+                statement.setTimestamp(3, loggedAt);
+                statement.setLong(4, current.getLessonId());
+                requireChanged(statement);
             }
 
             if (edtModuleNumber != null) {
                 EdtProgress progress = new EdtProgress();
-                progress.setStudentId(lesson.getStudentId());
+                progress.setStudentId(current.getStudentId());
                 progress.setModuleNumber(edtModuleNumber);
                 progress.setModuleName(edtModule);
                 progress.setCompleted(true);
-                progress.setLessonId(lesson.getLessonId());
+                progress.setLessonId(current.getLessonId());
                 progress.setCompletedAt(loggedAt);
                 progress.setNote(edtNote);
-                progress.setLoggedByInstructorId(loggedByInstructorId);
+                if (!java.util.Objects.equals(loggedByInstructorId, current.getInstructorId())) {
+                    throw new ConflictException("EDT logger must be the assigned canonical instructor");
+                }
+                progress.setLoggedByInstructorId(current.getInstructorId());
                 progress.setLoggedAt(loggedAt);
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "SELECT lesson_id FROM bookings_edtprogress WHERE student_id = ? AND module_number = ? AND completed = 1")) {
+                    statement.setLong(1, current.getStudentId());
+                    statement.setInt(2, edtModuleNumber);
+                    try (ResultSet rs = statement.executeQuery()) {
+                        if (rs.next()) {
+                            throw new ConflictException("EDT module already has completed provenance");
+                        }
+                    }
+                }
                 upsertEdtProgress(connection, progress);
             }
-
-            connection.commit();
-        } catch (SQLException e) {
-            System.err.println("Error completing lesson: " + e.getMessage());
-            return null;
-        }
-
-        return getBookingById(lesson.getLessonId());
+            return requireBooking(connection, current.getLessonId());
+        });
     }
 
     @Override
     public Booking updateBooking(Booking lesson) {
-        String query = "UPDATE \"" + LESSONS_TABLE + "\" SET " +
-                "scheduled_date = ?, scheduled_time = ?, duration_minutes = ?, " +
-                "status = ?, payment_status = ?, price = ?, currency = ?, lesson_type = ?, " +
-                "notes = ?, edt_module = ?, edt_completed = ?, cancellation_reason = ?, updated_at = ?, " +
-                "instructor_id = ?, student_id = ? " +
-                "WHERE id = ?";
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(query)) {
-
-            statement.setString(1, lesson.getScheduledDate() != null ? lesson.getScheduledDate().toString() : null);
-            statement.setString(2, lesson.getScheduledTime() != null ? lesson.getScheduledTime().format(TIME_FORMAT) : null);
-            statement.setInt(3, lesson.getDurationMinutes());
-            statement.setString(4, lesson.getStatus());
-            statement.setString(5, lesson.getPaymentStatus());
-            statement.setBigDecimal(6, lesson.getPrice() != null ? lesson.getPrice() : java.math.BigDecimal.ZERO);
-            statement.setString(7, lesson.getCurrency());
-            statement.setString(8, lesson.getLessonType());
-            statement.setString(9, lesson.getNotes());
-            statement.setString(10, lesson.getEdtModule());
-            statement.setInt(11, Boolean.TRUE.equals(lesson.getEdtCompleted()) ? 1 : 0);
-            statement.setString(12, lesson.getCancellationReason());
-            statement.setTimestamp(13, new Timestamp(System.currentTimeMillis()));
-            statement.setObject(14, lesson.getInstructorId());
-            statement.setLong(15, lesson.getStudentId() != null ? lesson.getStudentId() : 0);
-            statement.setLong(16, lesson.getLessonId());
-
-            int rowsUpdated = statement.executeUpdate();
-            if (rowsUpdated > 0) {
-                return getBookingById(lesson.getLessonId());
-            } else {
-                System.err.println("No lesson found with ID: " + lesson.getLessonId());
-                return null;
+        return bookingTransaction(connection -> {
+            Booking current = requireBooking(connection, lesson.getLessonId());
+            requireSnapshot(current, lesson);
+            requireStatus(current, "pending", "confirmed");
+            if (!java.util.Objects.equals(current.getEdtModule(), lesson.getEdtModule())
+                    || !java.util.Objects.equals(current.getEdtCompleted(), lesson.getEdtCompleted())
+                    || !java.util.Objects.equals(current.getLessonType(), lesson.getLessonType())
+                    || !java.util.Objects.equals(current.getCancellationReason(), lesson.getCancellationReason())
+                    || !java.util.Objects.equals(current.getPaymentStatus(), lesson.getPaymentStatus())
+                    || !java.util.Objects.equals(current.getCurrency(), lesson.getCurrency())
+                    || lesson.getPrice() == null || current.getPrice().compareTo(lesson.getPrice()) != 0) {
+                throw new ConflictException("Generic update may only change notes");
             }
-        } catch (SQLException e) {
-            System.err.println("Error updating lesson: " + e.getMessage());
-            return null;
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "UPDATE bookings_lesson SET notes = ?, updated_at = ?, booking_revision = booking_revision + 1 WHERE id = ?")) {
+                statement.setString(1, lesson.getNotes() == null ? current.getNotes() : lesson.getNotes());
+                statement.setTimestamp(2, new Timestamp(System.currentTimeMillis()));
+                statement.setLong(3, current.getLessonId());
+                requireChanged(statement);
+            }
+            return requireBooking(connection, current.getLessonId());
+        });
+    }
+
+    @Override
+    public Booking rescheduleBooking(Booking expected, LocalDate date, LocalTime time, String reason) {
+        if (date == null || time == null || !java.time.LocalDateTime.of(date, time).isAfter(java.time.LocalDateTime.now())) {
+            throw new IllegalArgumentException("scheduledDate and scheduledTime must specify a future lesson");
+        }
+        return bookingTransaction(connection -> {
+            Booking current = requireBooking(connection, expected.getLessonId());
+            requireSnapshot(current, expected);
+            requireStatus(current, "pending", "confirmed");
+            if (!java.time.LocalDateTime.of(date, time).isAfter(java.time.LocalDateTime.now())) {
+                throw new IllegalArgumentException("Lesson must be scheduled in the future");
+            }
+            current.setScheduledDate(date);
+            current.setScheduledTime(time);
+            rejectOverlap(connection, current, current.getLessonId());
+            String notes = current.getNotes() == null ? "" : current.getNotes();
+            if (reason != null && !reason.isBlank()) {
+                notes += (notes.isEmpty() ? "" : "\n") + "Reschedule reason: " + reason.trim();
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "UPDATE bookings_lesson SET scheduled_date = ?, scheduled_time = ?, notes = ?, updated_at = ?, "
+                    + "booking_revision = booking_revision + 1 WHERE id = ?")) {
+                statement.setString(1, date.toString());
+                statement.setString(2, time.format(TIME_FORMAT));
+                statement.setString(3, notes);
+                statement.setTimestamp(4, new Timestamp(System.currentTimeMillis()));
+                statement.setLong(5, current.getLessonId());
+                requireChanged(statement);
+            }
+            return requireBooking(connection, current.getLessonId());
+        });
+    }
+
+    @Override
+    public Booking cancelBooking(Booking expected, String reason, boolean decline) {
+        return bookingTransaction(connection -> {
+            Booking current = requireBooking(connection, expected.getLessonId());
+            requireSnapshot(current, expected);
+            if (decline) {
+                requireStatus(current, "pending");
+            } else {
+                requireStatus(current, "pending", "confirmed");
+            }
+            if ("paid".equalsIgnoreCase(current.getPaymentStatus())) {
+                throw new ConflictException("Initiate a refund before cancelling a paid lesson");
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "UPDATE bookings_lesson SET status = 'cancelled', cancellation_reason = ?, updated_at = ?, "
+                    + "booking_revision = booking_revision + 1 WHERE id = ?")) {
+                statement.setString(1, reason == null ? "" : reason.trim());
+                statement.setTimestamp(2, new Timestamp(System.currentTimeMillis()));
+                statement.setLong(3, current.getLessonId());
+                requireChanged(statement);
+            }
+            return requireBooking(connection, current.getLessonId());
+        });
+    }
+
+    @FunctionalInterface
+    private interface BookingWrite<T> {
+        T run(Connection connection) throws SQLException;
+    }
+
+    private <T> T bookingTransaction(BookingWrite<T> write) {
+        // Acquire SQLite's writer reservation before reading: validation and writes cannot race.
+        try (Connection connection = connect(); var transaction = connection.createStatement()) {
+            transaction.execute("BEGIN IMMEDIATE");
+            try {
+                T result = write.run(connection);
+                transaction.execute("COMMIT");
+                return result;
+            } catch (SQLException | RuntimeException error) {
+                try {
+                    transaction.execute("ROLLBACK");
+                } catch (SQLException rollbackError) {
+                    error.addSuppressed(rollbackError);
+                }
+                throw error;
+            }
+        } catch (SQLException error) {
+            throw new IllegalStateException("Booking transaction failed", error);
+        }
+    }
+
+    private Booking requireBooking(Connection connection, long id) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT * FROM bookings_lesson WHERE id = ?")) {
+            statement.setLong(1, id);
+            try (ResultSet rs = statement.executeQuery()) {
+                if (!rs.next()) {
+                    throw new ResourceNotFoundException("Lesson not found");
+                }
+                return mapResultSetToLesson(rs);
+            }
+        }
+    }
+
+    private void requireStatus(Booking lesson, String... allowed) {
+        if (!java.util.Arrays.asList(allowed).contains(lesson.getStatus())) {
+            throw new ConflictException("Lesson state does not permit this action");
+        }
+    }
+
+    private void requireSnapshot(Booking current, Booking expected) {
+        if (current.getRevision() != expected.getRevision()
+                || !java.util.Objects.equals(current.getStatus(), expected.getStatus())
+                || !java.util.Objects.equals(current.getStudentId(), expected.getStudentId())
+                || !java.util.Objects.equals(current.getInstructorId(), expected.getInstructorId())
+                || !java.util.Objects.equals(current.getScheduledDate(), expected.getScheduledDate())
+                || !java.util.Objects.equals(current.getScheduledTime(), expected.getScheduledTime())
+                || current.getDurationMinutes() != expected.getDurationMinutes()) {
+            throw new ConflictException("Lesson changed; reload before retrying");
+        }
+    }
+
+    private void requireChanged(PreparedStatement statement) throws SQLException {
+        if (statement.executeUpdate() != 1) {
+            throw new ConflictException("Lesson changed; reload before retrying");
+        }
+    }
+
+    private void rejectOverlap(Connection connection, Booking candidate, Long ignoredId) throws SQLException {
+        if (!java.util.Set.of("pending", "confirmed").contains(candidate.getStatus() == null ? "pending" : candidate.getStatus())) {
+            return;
+        }
+        java.time.LocalDateTime start = java.time.LocalDateTime.of(candidate.getScheduledDate(), candidate.getScheduledTime());
+        java.time.LocalDateTime end = start.plusMinutes(candidate.getDurationMinutes() > 0 ? candidate.getDurationMinutes() : 60);
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT * FROM bookings_lesson WHERE instructor_id = ? AND status IN ('pending', 'confirmed')")) {
+            statement.setObject(1, candidate.getInstructorId());
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    Booking other = mapResultSetToLesson(rs);
+                    if (java.util.Objects.equals(ignoredId, other.getLessonId())) {
+                        continue;
+                    }
+                    java.time.LocalDateTime otherStart = java.time.LocalDateTime.of(other.getScheduledDate(), other.getScheduledTime());
+                    if (start.isBefore(otherStart.plusMinutes(other.getDurationMinutes())) && otherStart.isBefore(end)) {
+                        throw new ConflictException("Instructor already has an overlapping lesson");
+                    }
+                }
+            }
         }
     }
 
@@ -511,6 +495,7 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
         lesson.setUpdatedAt(rs.getTimestamp("updated_at"));
         lesson.setInstructorId(getNullableLong(rs, "instructor_id"));
         lesson.setStudentId(getNullableLong(rs, "student_id"));
+        lesson.setRevision(rs.getLong("booking_revision"));
         return lesson;
     }
 
@@ -529,317 +514,66 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
         return Long.parseLong(text);
     }
 
-    private Integer getNullableInteger(ResultSet rs, String column) throws SQLException {
-        Object value = rs.getObject(column);
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Number number) {
-            return number.intValue();
-        }
-        String text = value.toString().trim();
-        if (text.isEmpty() || "null".equalsIgnoreCase(text)) {
-            return null;
-        }
-        try {
-            return Integer.parseInt(text);
-        } catch (NumberFormatException ex) {
-            return null;
-        }
-    }
-
-    private Double getNullableDouble(ResultSet rs, String column) throws SQLException {
-        Object value = rs.getObject(column);
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Number number) {
-            return number.doubleValue();
-        }
-        String text = value.toString().trim();
-        if (text.isEmpty() || "null".equalsIgnoreCase(text)) {
-            return null;
-        }
-        try {
-            return Double.parseDouble(text);
-        } catch (NumberFormatException ex) {
-            return null;
-        }
-    }
-
     // =========================================================================
-    // InstructorRepository
+    // Lesson payment state (written only through the trusted /internal/payments API)
     // =========================================================================
 
     @Override
-    public List<Instructor> getAllInstructors() {
-        String query = "SELECT * FROM \"" + INSTRUCTORS_TABLE + "\"";
-        List<Instructor> instructors = new ArrayList<>();
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(query);
-             ResultSet resultSet = statement.executeQuery()) {
-
-            while (resultSet.next()) {
-                instructors.add(mapResultSetToInstructor(resultSet));
-            }
+    public LessonPayment getLessonPayment(long lessonId) {
+        try (Connection connection = connect()) {
+            return readLessonPayment(connection, lessonId);
         } catch (SQLException e) {
-            System.err.println("Error retrieving instructors: " + e.getMessage());
-        }
-
-        return instructors;
-    }
-
-    @Override
-    public List<Instructor> getAvailableInstructors() {
-        String query = "SELECT * FROM \"" + INSTRUCTORS_TABLE + "\" WHERE is_available = 1";
-        List<Instructor> instructors = new ArrayList<>();
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(query);
-             ResultSet resultSet = statement.executeQuery()) {
-
-            while (resultSet.next()) {
-                instructors.add(mapResultSetToInstructor(resultSet));
-            }
-        } catch (SQLException e) {
-            System.err.println("Error retrieving available instructors: " + e.getMessage());
-        }
-
-        return instructors;
-    }
-
-    @Override
-    public Instructor getInstructorById(Long instructorId) {
-        String query = "SELECT * FROM \"" + INSTRUCTORS_TABLE + "\" WHERE id = ?";
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(query)) {
-
-            statement.setLong(1, instructorId);
-            ResultSet resultSet = statement.executeQuery();
-
-            if (resultSet.next()) {
-                return mapResultSetToInstructor(resultSet);
-            } else {
-                System.out.println("No instructor found with ID: " + instructorId);
-                return null;
-            }
-        } catch (SQLException e) {
-            System.err.println("Error retrieving instructor: " + e.getMessage());
-            return null;
+            throw new IllegalStateException("Lesson payment lookup failed", e);
         }
     }
 
     @Override
-    public Long createInstructor(Instructor instructor) {
-        String query = "INSERT INTO \"" + INSTRUCTORS_TABLE + "\" " +
-                "(first_name, last_name, email, approval_status, gender, phone_number, adi_number, transmission, years_experience, " +
-                "rating, car_make, car_model, locations, county, areas_covered, latitude, longitude, profile_picture, description, reviews_count, " +
-                "agree_terms, offers_test_car_hire, test_car_hire_price, has_adapted_vehicle, adapted_vehicle_types, disability_experience, disability_training, created_at, updated_at, user_id, is_available) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(query, PreparedStatement.RETURN_GENERATED_KEYS)) {
-
-            statement.setString(1, instructor.getFirstName() != null ? instructor.getFirstName() : "");
-            statement.setString(2, instructor.getLastName() != null ? instructor.getLastName() : "");
-            statement.setString(3, instructor.getEmail() != null ? instructor.getEmail() : "");
-            statement.setString(4, instructor.getApprovalStatus() != null ? instructor.getApprovalStatus() : "pending");
-            statement.setString(5, instructor.getGender() != null ? instructor.getGender() : "");
-            statement.setString(6, instructor.getPhoneNumber() != null ? instructor.getPhoneNumber() : "");
-            statement.setString(7, instructor.getAdiNumber());
-            statement.setString(8, instructor.getTransmission());
-            statement.setObject(9, instructor.getYearsExperience());
-            statement.setObject(10, instructor.getRating());
-            statement.setString(11, instructor.getCarMake());
-            statement.setString(12, instructor.getCarModel());
-            statement.setString(13, instructor.getLocations() != null ? String.join(",", instructor.getLocations()) : null);
-            statement.setString(14, instructor.getCounty());
-            statement.setString(15, instructor.getAreasCovered());
-            statement.setObject(16, instructor.getLatitude());
-            statement.setObject(17, instructor.getLongitude());
-            statement.setString(18, instructor.getProfilePicture());
-            statement.setString(19, instructor.getDescription());
-            statement.setInt(20, instructor.getReviewsCount() != null ? instructor.getReviewsCount().intValue() : 0);
-            statement.setInt(21, Boolean.TRUE.equals(instructor.getAgreeTerms()) ? 1 : 0);
-            statement.setInt(22, Boolean.TRUE.equals(instructor.getOffersTestCarHire()) ? 1 : 0);
-            statement.setBigDecimal(23, instructor.getTestCarHirePrice());
-            statement.setInt(24, Boolean.TRUE.equals(instructor.getHasAdaptedVehicle()) ? 1 : 0);
-            statement.setString(25, instructor.getAdaptedVehicleTypes());
-            statement.setString(26, instructor.getDisabilityExperience());
-            statement.setInt(27, Boolean.TRUE.equals(instructor.getDisabilityTraining()) ? 1 : 0);
-            statement.setTimestamp(28, instructor.getCreatedAt() != null ? instructor.getCreatedAt() : new Timestamp(System.currentTimeMillis()));
-            statement.setTimestamp(29, instructor.getUpdatedAt() != null ? instructor.getUpdatedAt() : new Timestamp(System.currentTimeMillis()));
-            statement.setLong(30, instructor.getUserId() != null ? instructor.getUserId().longValue() : 0L);
-            statement.setInt(31, Boolean.FALSE.equals(instructor.getAvailable()) ? 0 : 1);
-
-            int rowsInserted = statement.executeUpdate();
-            if (rowsInserted > 0) {
-                try (ResultSet generatedKeys = statement.getGeneratedKeys()) {
-                    if (generatedKeys.next()) {
-                        instructor.setInstructorId(generatedKeys.getLong(1));
-                    }
+    public LessonPayment updateLessonPayment(long lessonId, LessonPayment changes) {
+        return bookingTransaction(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "UPDATE bookings_lesson SET payment_status = COALESCE(?, payment_status), "
+                    + "stripe_checkout_session_id = COALESCE(?, stripe_checkout_session_id), "
+                    + "stripe_payment_intent_id = COALESCE(?, stripe_payment_intent_id), "
+                    + "stripe_charge_id = COALESCE(?, stripe_charge_id), "
+                    + "stripe_refund_id = COALESCE(?, stripe_refund_id), "
+                    + "platform_fee_amount = COALESCE(?, platform_fee_amount), "
+                    + "instructor_payout_amount = COALESCE(?, instructor_payout_amount), "
+                    + "updated_at = ? WHERE id = ?")) {
+                statement.setString(1, changes.paymentStatus());
+                statement.setString(2, changes.stripeCheckoutSessionId());
+                statement.setString(3, changes.stripePaymentIntentId());
+                statement.setString(4, changes.stripeChargeId());
+                statement.setString(5, changes.stripeRefundId());
+                statement.setBigDecimal(6, changes.platformFeeAmount());
+                statement.setBigDecimal(7, changes.instructorPayoutAmount());
+                statement.setTimestamp(8, new Timestamp(System.currentTimeMillis()));
+                statement.setLong(9, lessonId);
+                if (statement.executeUpdate() == 0) {
+                    throw new ResourceNotFoundException("Lesson not found");
                 }
-                System.out.println("Instructor created successfully with ID: " + instructor.getInstructorId());
-                return instructor.getInstructorId();
             }
-        } catch (SQLException e) {
-            System.err.println("Error creating instructor: " + e.getMessage());
-        }
-
-        return null;
+            return readLessonPayment(connection, lessonId);
+        });
     }
 
-    @Override
-    public Instructor getInstructorWithLessons(Long instructorId) {
-        Instructor instructor = getInstructorById(instructorId);
-        if (instructor == null) {
-            System.err.println("Instructor with ID " + instructorId + " not found.");
-            return null;
-        }
-        instructor.setLessons(getLessonsByInstructorId(instructorId));
-        return instructor;
-    }
-
-    @Override
-    public Instructor getInstructorByUserId(Long userId) {
-        String query = "SELECT * FROM \"" + INSTRUCTORS_TABLE + "\" WHERE user_id = ?";
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(query)) {
-            statement.setLong(1, userId);
-            ResultSet rs = statement.executeQuery();
-            if (rs.next()) return mapResultSetToInstructor(rs);
-        } catch (SQLException e) {
-            System.err.println("Error retrieving instructor by userId: " + e.getMessage());
-        }
-        return null;
-    }
-
-    @Override
-    public List<Instructor> getPendingInstructors() {
-        String query = "SELECT * FROM \"" + INSTRUCTORS_TABLE + "\" WHERE approval_status = ?";
-        List<Instructor> instructors = new ArrayList<>();
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(query)) {
-
-            statement.setString(1, "pending");
-            ResultSet resultSet = statement.executeQuery();
-            while (resultSet.next()) {
-                instructors.add(mapResultSetToInstructor(resultSet));
+    private LessonPayment readLessonPayment(Connection connection, long lessonId) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT * FROM bookings_lesson WHERE id = ?")) {
+            statement.setLong(1, lessonId);
+            try (ResultSet rs = statement.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                return new LessonPayment(rs.getLong("id"), getNullableLong(rs, "student_id"),
+                        getNullableLong(rs, "instructor_id"), rs.getString("status"),
+                        readLocalDate(rs, "scheduled_date"), readLocalTime(rs, "scheduled_time"),
+                        rs.getInt("duration_minutes"), rs.getBigDecimal("price"), rs.getString("currency"),
+                        rs.getString("payment_status"), rs.getString("stripe_checkout_session_id"),
+                        rs.getString("stripe_payment_intent_id"), rs.getString("stripe_charge_id"),
+                        rs.getString("stripe_refund_id"), rs.getBigDecimal("platform_fee_amount"),
+                        rs.getBigDecimal("instructor_payout_amount"));
             }
-        } catch (SQLException e) {
-            System.err.println("Error retrieving pending instructors: " + e.getMessage());
         }
-
-        return instructors;
-    }
-
-    @Override
-    public Instructor updateApprovalStatus(Long instructorId, String approvalStatus) {
-        String query = "UPDATE \"" + INSTRUCTORS_TABLE + "\" SET approval_status = ?, updated_at = ? WHERE id = ?";
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(query)) {
-
-            statement.setString(1, approvalStatus);
-            statement.setTimestamp(2, new Timestamp(System.currentTimeMillis()));
-            statement.setLong(3, instructorId);
-
-            int rowsUpdated = statement.executeUpdate();
-            if (rowsUpdated > 0) {
-                return getInstructorById(instructorId);
-            }
-            System.err.println("No instructor found with ID: " + instructorId);
-            return null;
-        } catch (SQLException e) {
-            System.err.println("Error updating approval status: " + e.getMessage());
-            return null;
-        }
-    }
-
-    @Override
-    public Instructor updateAvailability(Long instructorId, boolean available) {
-        String query = "UPDATE \"" + INSTRUCTORS_TABLE + "\" SET is_available = ?, updated_at = ? WHERE id = ?";
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(query)) {
-
-            statement.setInt(1, available ? 1 : 0);
-            statement.setTimestamp(2, new Timestamp(System.currentTimeMillis()));
-            statement.setLong(3, instructorId);
-
-            int rowsUpdated = statement.executeUpdate();
-            if (rowsUpdated > 0) {
-                return getInstructorById(instructorId);
-            }
-            System.err.println("No instructor found with ID: " + instructorId);
-            return null;
-        } catch (SQLException e) {
-            System.err.println("Error updating availability: " + e.getMessage());
-            return null;
-        }
-    }
-
-    @Override
-    public Instructor updateProfilePicture(Long instructorId, String profilePicture) {
-        String query = "UPDATE \"" + INSTRUCTORS_TABLE + "\" SET profile_picture = ?, updated_at = ? WHERE id = ?";
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(query)) {
-
-            statement.setString(1, profilePicture);
-            statement.setTimestamp(2, new Timestamp(System.currentTimeMillis()));
-            statement.setLong(3, instructorId);
-
-            int rowsUpdated = statement.executeUpdate();
-            if (rowsUpdated > 0) {
-                return getInstructorById(instructorId);
-            }
-            System.err.println("No instructor found with ID: " + instructorId);
-            return null;
-        } catch (SQLException e) {
-            System.err.println("Error updating profile picture: " + e.getMessage());
-            return null;
-        }
-    }
-
-    private Instructor mapResultSetToInstructor(ResultSet rs) throws SQLException {
-        Instructor instructor = new Instructor();
-        instructor.setInstructorId(rs.getLong("id"));
-        instructor.setUserId(rs.getObject("user_id", Long.class));
-        instructor.setFirstName(rs.getString("first_name"));
-        instructor.setLastName(rs.getString("last_name"));
-        instructor.setEmail(rs.getString("email"));
-        instructor.setApprovalStatus(rs.getString("approval_status"));
-        instructor.setGender(rs.getString("gender"));
-        instructor.setPhoneNumber(rs.getString("phone_number"));
-        instructor.setAdiNumber(rs.getString("adi_number"));
-        instructor.setTransmission(rs.getString("transmission"));
-        instructor.setYearsExperience(getNullableInteger(rs, "years_experience"));
-        instructor.setRating(getNullableDouble(rs, "rating"));
-        instructor.setCarMake(rs.getString("car_make"));
-        instructor.setCarModel(rs.getString("car_model"));
-        String locations = rs.getString("locations");
-        instructor.setLocations(locations != null ? List.of(locations.split(",")) : new ArrayList<>());
-        instructor.setCounty(rs.getString("county"));
-        instructor.setAreasCovered(rs.getString("areas_covered"));
-        instructor.setLatitude(getNullableDouble(rs, "latitude"));
-        instructor.setLongitude(getNullableDouble(rs, "longitude"));
-        instructor.setProfilePicture(rs.getString("profile_picture"));
-        instructor.setDescription(rs.getString("description"));
-        instructor.setReviewsCount(rs.getInt("reviews_count"));
-        instructor.setAgreeTerms(rs.getInt("agree_terms") == 1);
-        instructor.setAvailable(rs.getInt("is_available") == 1);
-        instructor.setOffersTestCarHire(rs.getInt("offers_test_car_hire") == 1);
-        instructor.setTestCarHirePrice(rs.getBigDecimal("test_car_hire_price"));
-        instructor.setHasAdaptedVehicle(rs.getInt("has_adapted_vehicle") == 1);
-        instructor.setAdaptedVehicleTypes(rs.getString("adapted_vehicle_types"));
-        instructor.setDisabilityExperience(rs.getString("disability_experience"));
-        instructor.setDisabilityTraining(rs.getInt("disability_training") == 1);
-        instructor.setCreatedAt(rs.getTimestamp("created_at"));
-        instructor.setUpdatedAt(rs.getTimestamp("updated_at"));
-        return instructor;
     }
 
     // =========================================================================
@@ -849,9 +583,9 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
     @Override
     public InstructorPricing insertPricing(InstructorPricing pricing) {
         String query = "INSERT INTO \"" + PRICING_TABLE + "\" (duration_minutes, price, instructor_id) " +
-                "VALUES (?, ?, ?) ON CONFLICT(instructor_id, duration_minutes) DO UPDATE SET price = excluded.price";
+                "VALUES (?, ?, ?)";
 
-        try (Connection connection = connect();
+        try (Connection connection = DriverManager.getConnection(dbUrl);
              PreparedStatement statement = connection.prepareStatement(query, PreparedStatement.RETURN_GENERATED_KEYS)) {
 
             statement.setInt(1, pricing.getDurationMinutes());
@@ -860,12 +594,17 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
 
             statement.executeUpdate();
             try (ResultSet generatedKeys = statement.getGeneratedKeys()) {
-                if (generatedKeys.next()) {
-                    pricing.setId(generatedKeys.getLong(1));
+                if (!generatedKeys.next()) {
+                    throw new SQLException("No pricing ID was generated");
                 }
+                pricing.setId(generatedKeys.getLong(1));
             }
         } catch (SQLException e) {
-            System.err.println("Error inserting instructor pricing: " + e.getMessage());
+            if (e instanceof SQLiteException sqlite
+                    && sqlite.getResultCode() == SQLiteErrorCode.SQLITE_CONSTRAINT_UNIQUE) {
+                throw new ConflictException("A pricing tier already exists for this duration");
+            }
+            throw new IllegalStateException("Could not insert instructor pricing", e);
         }
 
         return pricing;
@@ -874,7 +613,7 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
     @Override
     public InstructorPricing getPricingById(long pricingId) {
         String query = "SELECT * FROM \"" + PRICING_TABLE + "\" WHERE id = ?";
-        try (Connection connection = connect();
+        try (Connection connection = DriverManager.getConnection(dbUrl);
              PreparedStatement statement = connection.prepareStatement(query)) {
 
             statement.setLong(1, pricingId);
@@ -883,17 +622,17 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
                 return mapResultSetToPricing(rs);
             }
         } catch (SQLException e) {
-            System.err.println("Error retrieving pricing: " + e.getMessage());
+            throw new IllegalStateException("Could not retrieve instructor pricing", e);
         }
         return null;
     }
 
     @Override
     public List<InstructorPricing> getPricingByInstructorId(long instructorId) {
-        String query = "SELECT * FROM \"" + PRICING_TABLE + "\" WHERE instructor_id = ?";
+        String query = "SELECT * FROM \"" + PRICING_TABLE + "\" WHERE instructor_id = ? ORDER BY duration_minutes";
         List<InstructorPricing> pricingList = new ArrayList<>();
 
-        try (Connection connection = connect();
+        try (Connection connection = DriverManager.getConnection(dbUrl);
              PreparedStatement statement = connection.prepareStatement(query)) {
 
             statement.setLong(1, instructorId);
@@ -902,7 +641,7 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
                 pricingList.add(mapResultSetToPricing(rs));
             }
         } catch (SQLException e) {
-            System.err.println("Error retrieving pricing for instructor: " + e.getMessage());
+            throw new IllegalStateException("Could not retrieve instructor rates", e);
         }
 
         return pricingList;
@@ -911,13 +650,15 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
     @Override
     public void deletePricing(long pricingId) {
         String query = "DELETE FROM \"" + PRICING_TABLE + "\" WHERE id = ?";
-        try (Connection connection = connect();
+        try (Connection connection = DriverManager.getConnection(dbUrl);
              PreparedStatement statement = connection.prepareStatement(query)) {
 
             statement.setLong(1, pricingId);
-            statement.executeUpdate();
+            if (statement.executeUpdate() == 0) {
+                throw new ResourceNotFoundException("Pricing record not found");
+            }
         } catch (SQLException e) {
-            System.err.println("Error deleting pricing: " + e.getMessage());
+            throw new IllegalStateException("Could not delete instructor pricing", e);
         }
     }
 
@@ -939,12 +680,18 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
         String query = "INSERT INTO \"" + FEEDBACK_TABLE + "\" (rating, comment, created_at, author_id, lesson_id) " +
                 "VALUES (?, ?, ?, ?, ?)";
 
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(query, PreparedStatement.RETURN_GENERATED_KEYS)) {
-
+        return bookingTransaction(connection -> {
+            validateStoredFeedback(connection, feedback.getLessonId(), feedback.getAuthorId(), feedback.getRating());
+            try (PreparedStatement duplicate = connection.prepareStatement("SELECT 1 FROM bookings_feedback WHERE lesson_id = ?")) {
+                duplicate.setLong(1, feedback.getLessonId());
+                try (ResultSet rs = duplicate.executeQuery()) {
+                    if (rs.next()) throw new ConflictException("Feedback already exists for this lesson");
+                }
+            }
+            try (PreparedStatement statement = connection.prepareStatement(query, PreparedStatement.RETURN_GENERATED_KEYS)) {
             statement.setInt(1, feedback.getRating());
             statement.setString(2, feedback.getComment() != null ? feedback.getComment() : "");
-            statement.setTimestamp(3, feedback.getCreatedAt() != null ? feedback.getCreatedAt() : new Timestamp(System.currentTimeMillis()));
+            statement.setTimestamp(3, new Timestamp(System.currentTimeMillis()));
             statement.setLong(4, feedback.getAuthorId());
             statement.setLong(5, feedback.getLessonId());
 
@@ -952,13 +699,56 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
             try (ResultSet generatedKeys = statement.getGeneratedKeys()) {
                 if (generatedKeys.next()) {
                     feedback.setId(generatedKeys.getLong(1));
+                } else {
+                    throw new SQLException("Feedback insert did not return an identity");
                 }
             }
-        } catch (SQLException e) {
-            System.err.println("Error inserting feedback: " + e.getMessage());
-        }
+            }
+            return requireFeedback(connection, feedback.getId());
+        });
+    }
 
-        return feedback;
+    @Override
+    public Feedback updateFeedback(Feedback expected, Integer rating, String comment) {
+        return bookingTransaction(connection -> {
+            Feedback current = requireFeedback(connection, expected.getId());
+            if (!java.util.Objects.equals(current.getAuthorId(), expected.getAuthorId())
+                    || !java.util.Objects.equals(current.getLessonId(), expected.getLessonId())) {
+                throw new ConflictException("Feedback identity changed; reload before retrying");
+            }
+            validateStoredFeedback(connection, current.getLessonId(), current.getAuthorId(), rating);
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "UPDATE bookings_feedback SET rating = ?, comment = ? WHERE id = ? AND lesson_id = ? AND author_id = ?")) {
+                statement.setInt(1, rating);
+                statement.setString(2, comment == null ? "" : comment);
+                statement.setLong(3, current.getId());
+                statement.setLong(4, current.getLessonId());
+                statement.setLong(5, current.getAuthorId());
+                if (statement.executeUpdate() != 1) throw new ConflictException("Feedback changed; reload before retrying");
+            }
+            return requireFeedback(connection, current.getId());
+        });
+    }
+
+    private void validateStoredFeedback(Connection connection, long lessonId, long authorId, Integer rating) throws SQLException {
+        if (rating == null || rating < 1 || rating > 5) {
+            throw new IllegalArgumentException("rating must be between 1 and 5");
+        }
+        Booking lesson = requireBooking(connection, lessonId);
+        requireStatus(lesson, "completed");
+        if (!java.util.Objects.equals(lesson.getStudentId(), authorId)) {
+            throw new ConflictException("Only the lesson learner may submit feedback");
+        }
+    }
+
+    private Feedback requireFeedback(Connection connection, long id) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT * FROM bookings_feedback WHERE id = ?")) {
+            statement.setLong(1, id);
+            try (ResultSet rs = statement.executeQuery()) {
+                if (!rs.next()) throw new ResourceNotFoundException("Feedback not found");
+                return mapResultSetToFeedback(rs);
+            }
+        }
     }
 
     @Override
@@ -973,7 +763,7 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
                 return mapResultSetToFeedback(rs);
             }
         } catch (SQLException e) {
-            System.err.println("Error retrieving feedback: " + e.getMessage());
+            throw new IllegalStateException("Feedback lookup failed", e);
         }
         return null;
     }
@@ -990,7 +780,7 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
                 return mapResultSetToFeedback(rs);
             }
         } catch (SQLException e) {
-            System.err.println("Error retrieving feedback for lesson: " + e.getMessage());
+            throw new IllegalStateException("Lesson feedback lookup failed", e);
         }
         return null;
     }
@@ -1011,7 +801,7 @@ public class BookingRepositoryHandler implements BookingRepository, InstructorRe
                 feedbackList.add(mapResultSetToFeedback(rs));
             }
         } catch (SQLException e) {
-            System.err.println("Error retrieving feedback for instructor: " + e.getMessage());
+            throw new IllegalStateException("Instructor feedback lookup failed", e);
         }
 
         return feedbackList;

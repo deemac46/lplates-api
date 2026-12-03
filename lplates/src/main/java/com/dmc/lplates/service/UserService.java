@@ -25,6 +25,7 @@ public interface UserService {
      */
     User getUserByUsernameOrEmail(String identifier);
     List<User> getAllUsers();
+    boolean archiveUser(long id);
     boolean existsByUsername(String username);
     boolean existsByEmail(String email);
 

@@ -50,6 +50,40 @@ class BusinessValidationServiceTest {
     }
 
     @Test
+    void negativeOrMissingStoredTierCannotPrepareBookingWhileZeroIsValid() {
+        when(instructorsService.getInstructorById(5L)).thenReturn(approvedInstructor());
+        when(bookingService.getLessonsByInstructorId(5L)).thenReturn(List.of());
+        InstructorPricing tier = pricing(60, "-1.00");
+        when(pricingService.getPricingByInstructorId(5L)).thenReturn(List.of(tier));
+        assertThrows(ConflictException.class, () -> validationService.prepareNewLesson(validFutureLesson()));
+        tier.setPrice(null);
+        assertThrows(ConflictException.class, () -> validationService.prepareNewLesson(validFutureLesson()));
+        tier.setPrice(BigDecimal.ZERO);
+        Booking freeLesson = validFutureLesson();
+        validationService.prepareNewLesson(freeLesson);
+        assertEquals(BigDecimal.ZERO, freeLesson.getPrice());
+    }
+
+    @Test
+    void legacyTestCarHireRateMustBeNonnegativeAndRemainsCanonicalQuote() {
+        Instructor instructor = approvedInstructor();
+        instructor.setOffersTestCarHire(true);
+        instructor.setTestCarHirePrice(new BigDecimal("-12.00"));
+        when(instructorsService.getInstructorById(5L)).thenReturn(instructor);
+        when(bookingService.getLessonsByInstructorId(5L)).thenReturn(List.of());
+        Booking hire = validFutureLesson();
+        hire.setLessonType("test_car_hire");
+        assertThrows(ConflictException.class, () -> validationService.prepareNewLesson(hire));
+        instructor.setTestCarHirePrice(new BigDecimal("75.25"));
+        validationService.prepareNewLesson(hire);
+        assertEquals(new BigDecimal("75.25"), hire.getPrice());
+        assertEquals("EUR", hire.getCurrency());
+        instructor.setTestCarHirePrice(BigDecimal.ZERO);
+        validationService.prepareNewLesson(hire);
+        assertEquals(BigDecimal.ZERO, hire.getPrice());
+    }
+
+    @Test
     void overlappingLessonIsRejected() {
         Booking candidate = validFutureLesson();
         Booking existing = validFutureLesson();

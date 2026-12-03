@@ -7,6 +7,8 @@ import java.time.LocalTime;
 
 import lombok.Getter;
 import lombok.Setter;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 
 @Setter
 @Getter
@@ -29,6 +31,18 @@ public class Booking {
     private Timestamp updatedAt;
     private Long instructorId;
     private Long studentId;
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    private StudentContact student;
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    private String instructorName;
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    private String instructorEmail;
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    private String instructorPhone;
+    @JsonIgnore
+    private long revision;
+
+    public record StudentContact(Long id, String firstName, String lastName, String email) {}
 
     public Booking() {
     }
